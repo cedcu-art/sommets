@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000"><meta name="robots" content="noindex"><title>Prompteur</title></head>
+<body>
+<script src="../lib.js"></script>
+<script>
+(function () {
+  'use strict';
+  // Prompteur : une section par écran, points clés en gros, minuteur de temps de parole.
+  // Le texte vient du relais (fichier « prompteur ») : { kind, title, minutes, sections: [{ title, points: [] }] }.
+  var C = G.C, ctx = G.ctx, note = 'DÉMO', i = 0, t = { running: false, elapsed: 0, last: 0 };
+  var data = { kind: 'prompteur', title: 'Exemple de présentation', minutes: 5, sections: [
+    { title: 'Ouverture', points: ['Le problème en une phrase', 'Pourquoi maintenant'] },
+    { title: 'Solution', points: ['Ce que fait le produit', 'La preuve : un chiffre client', 'Ce qui nous distingue'] },
+    { title: 'Demande', points: ['Montant et usage', 'Prochaine étape proposée'] } ] };
+  function load() { G.relay('prompteur', function (d) { if (d.kind === 'prompteur' && Array.isArray(d.sections) && d.sections.length) { data = d; note = ''; i = Math.min(i, d.sections.length - 1); } else note = 'Relais à mettre à jour'; },
+    function (e) { note = e === 'nosrc' ? 'DÉMO' : (e === 'no_snapshot' ? 'Pas encore de texte' : 'Relais injoignable'); }); }
+  load();
+  function tick() { var n = Date.now(); if (t.running && t.last) t.elapsed += n - t.last; t.last = n; }
+  G.onKey(function (k) {
+    var n = data.sections.length;
+    if (k === 'ArrowRight' || k === 'ArrowDown') i = Math.min(n - 1, i + 1);
+    else if (k === 'ArrowLeft' || k === 'ArrowUp') i = Math.max(0, i - 1);
+    else if (k === 'Enter') { tick(); t.running = !t.running; if (!t.running && i === 0 && t.elapsed > 0 && false) t.elapsed = 0; }
+  });
+  function draw() {
+    tick();
+    var total = (data.minutes || 0) * 60000, over = total && t.elapsed > total, near = total && t.elapsed > total * 0.85;
+    G.header('NOTES', data.title || '', note || (G.clock(t.elapsed) + (total ? ' / ' + G.clock(total) : '')), note || over ? C.warn : (near ? C.amber : (t.running ? C.green : C.soft)));
+    if (total) G.bar(24, 66, 552, 6, t.elapsed / total, over ? C.warn : (near ? C.amber : C.green));
+    var s = data.sections[i];
+    G.font(26, 800); G.text((i + 1) + '/' + data.sections.length + '   ' + G.fit(String(s.title || '').toUpperCase(), 440), 24, 116, C.amber);
+    var y = 172, pts = s.points || [];
+    for (var p = 0; p < pts.length && y < 500; p++) {
+      G.font(34, 700); var L = G.wrap(pts[p], 510, 3);
+      ctx.fillStyle = C.cyan; ctx.beginPath(); ctx.arc(34, y - 11, 7, 0, Math.PI * 2); ctx.fill();
+      for (var l = 0; l < L.length && y < 520; l++) { G.text(L[l], 58, y, C.white); y += 42; }
+      y += 18;
+    }
+    G.dots(data.sections.length, i, 546);
+    G.hint('◀▶ section', t.running ? '● pause' : '● chrono');
+  }
+  G.loop(draw);
+})();
+</script>
+</body></html>

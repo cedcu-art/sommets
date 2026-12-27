@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000"><title>Course</title></head>
+<body>
+<script src="../lib.js"></script>
+<script>
+(function () {
+  'use strict';
+  // Course avec lièvre : allure en direct (GPS du téléphone), cadence (rebond de la tête),
+  // et écart en mètres avec un lièvre virtuel qui court à l'allure cible.
+  var C = G.C, ctx = G.ctx, D2R = Math.PI / 180;
+  var cfg = G.store('course.cfg') || { target: 300 };          // allure cible en secondes par km
+  var r = { screen: 'start', running: false, elapsed: 0, lastTick: 0, dist: 0, last: null, speeds: [], speed: null,
+            lastFixAt: 0, gpsErr: null, steps: [], cadence: null, hasMotion: false, confirmReset: 0 };
+
+  function hav(a, b) { var p1 = a.lat * D2R, p2 = b.lat * D2R, dl = (b.lon - a.lon) * D2R;
+    var h = Math.pow(Math.sin((p2 - p1) / 2), 2) + Math.cos(p1) * Math.cos(p2) * Math.pow(Math.sin(dl / 2), 2); return 12742000 * Math.asin(Math.min(1, Math.sqrt(h))); }
+  function onFix(f) {
+    r.gpsErr = null; r.lastFixAt = Date.now();
+    if (f.acc != null && f.acc > 35) return;
+    var prev = r.last, dt = prev ? (f.t - prev.t) / 1000 : 0; if (prev && dt <= 0) return;
+    var d = prev ? hav(prev, f) : 0, ms = null;
+    if (f.spd != null && isFinite(f.spd) && f.spd >= 0) ms = f.spd; else if (prev && dt >= 0.5 && dt < 15) ms = d / dt;
+    if (ms != null && ms < 12) { r.speeds.push(ms); if (r.speeds.length > 5) r.speeds.shift(); var s = r.speeds.slice().sort(function (a, b) { return a - b; }); r.speed = s[Math.floor(s.length / 2)]; }
+    if (r.running && prev && dt < 15 && ms != null && ms > 0.5 && ms < 12) r.dist += d;
+    r.last = f;
+  }
+  // un pas = un pic du rebond vertical ; cadence = pas des 10 dernières secondes x 6
+  var M = { t: 0, lp: 9.81, hp: 0, lastStep: 0, armed: true };
+  function onMotion(x, y, z, t) {
+    if (x == null || y == null || z == null) return;
+    var dt = M.t ? (t - M.t) / 1000 : 0; M.t = t; if (dt <= 0 || dt > 0.5) return;
+    r.hasMotion = true;
+    var mag = Math.sqrt(x * x + y * y + z * z);
+    M.lp += (mag - M.lp) * (dt / (1 + dt)); var v = mag - M.lp; M.hp += (v - M.hp) * (dt / (0.05 + dt));
+    if (M.armed && M.hp > 2.2 && t - M.lastStep > 240) { M.armed = false; M.lastStep = t; r.steps.push(t); }
+    else if (!M.armed && M.hp < 0.5) M.armed = true;
+    while (r.steps.length && t - r.steps[0] > 10000) r.steps.shift();
+    r.cadence = r.steps.length >= 8 ? r.steps.length * 6 : null;
+  }
+  var watchId = null;
+  function startSensors() {
+    if (navigator.geolocation && watchId == null) {
+      try { watchId = navigator.geolocation.watchPosition(function (p) { var c = p.coords;
+        onFix({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, spd: (typeof c.speed === 'number' && !isNaN(c.speed)) ? c.speed : null, t: p.timestamp || Date.now() });
+      }, function (e) { r.gpsErr = e && e.code === 1 ? 'Position refusée' : 'GPS introuvable'; }, { enableHighAccuracy: true }); } catch (e) { r.gpsErr = 'GPS indisponible'; }
+    } else if (!navigator.geolocation) r.gpsErr = 'GPS indisponible';
+    var DM = window.DeviceMotionEvent, on = false;
+    function attach() { if (on) return; on = true; window.addEventListener('devicemotion', function (e) { var g = e.accelerationIncludingGravity; if (g) onMotion(g.x, g.y, g.z, performance.now()); }); }
+    if (DM) { if (typeof DM.requestPermission === 'function') { setTimeout(attach, 1500); try { DM.requestPermission().then(attach).catch(attach); } catch (e) { attach(); } } else attach(); }
+  }
+  function tick() { var now = Date.now(); if (r.running && r.lastTick) r.elapsed += now - r.lastTick; r.lastTick = now; }
+  function pace(secPerKm) { if (!secPerKm || !isFinite(secPerKm) || secPerKm > 1500) return '–:––'; var s = Math.round(secPerKm); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+
+  G.onKey(function (k) {
+    if (r.screen === 'start') { r.screen = 'run'; startSensors(); return; }
+    if (k === 'Enter') { tick(); r.running = !r.running; r.confirmReset = 0; }
+    else if (k === 'ArrowUp') { cfg.target = Math.max(180, cfg.target - 5); G.store('course.cfg', cfg); }
+    else if (k === 'ArrowDown') { cfg.target = Math.min(600, cfg.target + 5); G.store('course.cfg', cfg); }
+    else if (k === 'ArrowLeft' && !r.running) {
+      if (Date.now() - r.confirmReset < 3500) { r.elapsed = 0; r.dist = 0; r.steps = []; r.confirmReset = 0; } else r.confirmReset = Date.now();
+    }
+  });
+  window.addEventListener('keydown', function () { if (r.screen === 'start') { r.screen = 'run'; startSensors(); } });
+
+  function tile(x, label, value, unit, color) { G.font(18, 700); G.text(label, x, 452, C.dim, 'center'); G.font(42, 800); G.text(value, x, 498, color || C.white, 'center'); G.font(18, 600); G.text(unit, x, 524, C.soft, 'center'); }
+  function draw() {
+    if (r.screen === 'start') {
+      G.font(74, 800); G.text('COURSE', 300, 200, C.cyan, 'center');
+      G.font(25, 500); var L = G.wrap('Allure, cadence et un lièvre virtuel réglé sur ton allure cible.', 500, 3);
+      for (var i = 0; i < L.length; i++) G.text(L[i], 300, 270 + i * 36, C.soft, 'center');
+      G.font(34, 800); G.text('Pince pour démarrer', 300, 440, C.amber, 'center'); return;
+    }
+    tick();
+    var gpsOk = r.lastFixAt && Date.now() - r.lastFixAt < 8000 && !r.gpsErr;
+    G.header('COURSE', r.running ? 'En cours' : (r.elapsed ? 'En pause' : 'Prêt'), G.clock(r.elapsed), r.running ? C.white : C.amber);
+    var cur = gpsOk && r.speed > 0.8 ? 1000 / r.speed : null;
+    G.font(150, 800); G.text(pace(cur), 300, 220, C.white, 'center');
+    G.font(24, 700); G.text('min/km', 300, 256, C.soft, 'center');
+    // lièvre
+    var hare = r.elapsed / 1000 / cfg.target * 1000, delta = r.dist - hare;
+    if (!gpsOk && !r.dist) { G.font(24, 700); G.text(r.gpsErr || 'GPS en attente : cadence et temps seulement', 300, 328, C.warn, 'center'); }
+    else {
+      var ahead = delta >= 0, col = ahead ? C.green : C.warn;
+      var w = Math.min(250, Math.abs(delta) / 200 * 250);
+      G.line(50, 330, 550, 330, C.track, 10);
+      ctx.strokeStyle = col; ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(300, 330); ctx.lineTo(300 + (ahead ? w : -w), 330); ctx.stroke();
+      ctx.fillStyle = C.white; ctx.beginPath(); ctx.arc(300, 330, 9, 0, Math.PI * 2); ctx.fill();
+      G.font(40, 800); G.text((ahead ? '+' : '−') + G.fmt(Math.abs(delta)) + ' m', 300, 392, col, 'center');
+      G.font(20, 600); G.text((ahead ? 'devant' : 'derrière') + ' le lièvre à ' + pace(cfg.target) + ' /km', 300, 422, C.soft, 'center');
+    }
+    var avg = r.dist > 50 ? r.elapsed / 1000 / (r.dist / 1000) : null;
+    tile(104, 'DISTANCE', (r.dist / 1000).toFixed(2).replace('.', ','), 'km');
+    tile(300, 'MOYENNE', pace(avg), 'min/km', C.amber);
+    tile(496, 'CADENCE', r.cadence ? String(r.cadence) : '––', r.hasMotion ? 'pas/min' : 'capteur absent', C.cyan);
+    if (Date.now() - r.confirmReset < 3500) { G.font(19, 700); G.text('Balaye encore à gauche pour remettre à zéro', 300, 552, C.warn, 'center'); }
+    G.hint('▲▼ allure du lièvre', r.running ? '● pause' : '● départ   ◀ zéro');
+  }
+  G.loop(draw);
+  window.__course = { r: r, cfg: cfg, fix: onFix, motion: onMotion };
+})();
+</script>
+</body></html>

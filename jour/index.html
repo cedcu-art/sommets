@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000"><meta name="robots" content="noindex"><title>Ma journée</title></head>
+<body>
+<script src="../lib.js"></script>
+<script>
+(function () {
+  'use strict';
+  // Ma journée : prochain rendez-vous et suite de l'agenda, lus sur le relais (fichier « agenda »).
+  var C = G.C, ctx = G.ctx, data = null, note = '', off = 0;
+  function demo() { var h = new Date().getHours(); function t(d) { return ('0' + ((h + d) % 24)).slice(-2) + ':00'; }
+    return { kind: 'agenda', demo: true, date: G.today(), events: [ { start: t(1), end: t(2), title: 'Exemple : point d’équipe', where: 'Salle 2' },
+      { start: t(3), end: t(4), title: 'Exemple : appel client', where: 'Visio' }, { start: t(5), end: t(6), title: 'Exemple : sport', where: '' } ] }; }
+  function load() {
+    G.relay('agenda', function (d) { if (d.kind === 'agenda') { data = d; note = ''; } else { note = 'Relais à mettre à jour'; if (!data) data = demo(); } },
+      function (e) { if (!data || data.demo) data = demo(); note = e === 'nosrc' ? 'DÉMO' : (e === 'no_snapshot' ? 'Pas encore d’agenda' : 'Relais injoignable'); });
+  }
+  load(); setInterval(function () { if (!document.hidden) load(); }, 120000);
+  function mins(hm) { var m = /^(\d{1,2}):(\d{2})$/.exec(hm || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+  G.onKey(function (k) { if (k === 'Enter') load(); else if (k === 'ArrowDown' || k === 'ArrowRight') off += 1; else off = Math.max(0, off - 1); });
+  function draw() {
+    var now = new Date(), nowM = now.getHours() * 60 + now.getMinutes();
+    var stale = data && !data.demo && data.date && data.date !== G.today();
+    G.header('JOUR', now.toLocaleDateString('fr-CH', { weekday: 'long', day: 'numeric', month: 'long' }), note || (stale ? 'agenda du ' + data.date.slice(8, 10) + '.' + data.date.slice(5, 7) : null), note || stale ? C.warn : null);
+    if (!data) { G.font(26, 700); G.text('Chargement…', 300, 300, C.white, 'center'); return; }
+    var ev = (data.events || []).filter(function (e) { var en = mins(e.end); return en == null || en > nowM; });
+    if (!ev.length) { G.font(34, 800); G.text('Plus rien aujourd’hui', 300, 290, C.green, 'center'); G.hint('', '● actualiser'); return; }
+    off = Math.min(off, ev.length - 1);
+    var e = ev[off], st = mins(e.start), en = mins(e.end), live = st != null && st <= nowM, rel;
+    if (st == null) rel = 'Toute la journée';
+    else if (live) rel = 'En cours' + (en != null ? '  ·  encore ' + (en - nowM) + ' min' : '');
+    else { var d = st - nowM; rel = d < 60 ? 'Dans ' + d + ' min' : 'Dans ' + Math.floor(d / 60) + ' h ' + ('0' + d % 60).slice(-2); }
+    G.font(46, 800); G.text(rel, 24, 128, live ? C.green : (st != null && st - nowM <= 10 ? C.warn : C.amber));
+    G.font(38, 800); var L = G.wrap(e.title || 'Sans titre', 552, 3);
+    for (var i = 0; i < L.length; i++) G.text(L[i], 24, 188 + i * 46, C.white);
+    var y = 188 + L.length * 46 + 4;
+    G.font(27, 600); G.text((e.start || '') + (e.end ? ' – ' + e.end : ''), 24, y, C.cyan);
+    if (e.where) { G.font(24, 500); G.text(G.fit(e.where, 552), 24, y + 36, C.soft); }
+    G.line(24, 408, 576, 408);
+    var next = ev.slice(off + 1, off + 4);
+    for (var j = 0; j < next.length; j++) { var yy = 448 + j * 40; G.font(23, 700); G.text(next[j].start || '', 24, yy, C.dim); G.font(23, 600); G.text(G.fit(next[j].title || '', 450), 110, yy, C.soft); }
+    if (!next.length) { G.font(22, 600); G.text('Rien d’autre ensuite', 24, 448, C.dim); }
+    G.hint('▲▼ suivant', '● actualiser');
+  }
+  G.loop(draw);
+})();
+</script>
+</body></html>
