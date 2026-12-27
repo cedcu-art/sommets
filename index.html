@@ -34,6 +34,7 @@
   <p>Regarde l'horizon&nbsp;: le nom, l'altitude et la distance des sommets s'affichent dans la direction où tu tournes la tête.</p>
   <p>L'app utilise ta position et l'orientation des lunettes.</p>
   <button id="go" autofocus>Démarrer</button>
+  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v2</p>
 </div>
 <div id="stage"><canvas id="c" tabindex="0" aria-label="Sommets : repérage des montagnes"></canvas></div>
 
@@ -237,8 +238,10 @@
     var DO = window.DeviceOrientationEvent;
     if (!DO) return Promise.resolve();
     if (typeof DO.requestPermission === 'function') {
-      return DO.requestPermission().then(function (r) { if (r === 'granted') attachSensors(); })
-        .catch(function () { attachSensors(); });
+      setTimeout(attachSensors, 1500);
+      try {
+        return DO.requestPermission().then(function () { attachSensors(); }).catch(function () { attachSensors(); });
+      } catch (e) { attachSensors(); return Promise.resolve(); }
     }
     attachSensors(); return Promise.resolve();
   }
@@ -279,11 +282,14 @@
     if (state.screen !== 'start') return;
     state.screen = 'main';
     startEl.classList.add('hidden');
-    canvas.focus();
-    requestSensors();
-    startLocation();
+    try { canvas.focus(); } catch (e) {}
+    try { requestSensors(); } catch (e) { attachSensors(); }
+    try { startLocation(); } catch (e) { useDemo(); }
   }
   goBtn.addEventListener('click', start);
+  startEl.addEventListener('click', start);
+  startEl.addEventListener('pointerup', start);
+  window.addEventListener('keyup', function (e) { if (state.screen === 'start' && (e.key === 'Enter' || e.keyCode === 13)) start(); });
 
   function action(key) {
     if (state.screen !== 'main') return;
@@ -305,6 +311,7 @@
     else if (key === 'Enter') { if (live) state.calib = true; else requestSensors(); }
   }
   window.addEventListener('keydown', function (e) {
+    if (state.screen === 'start') { e.preventDefault(); start(); return; }
     if (state.screen !== 'main') return;
     var k = e.key;
     if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Enter') {
