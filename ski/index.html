@@ -24,10 +24,10 @@
 <body>
 <div id="start">
   <h1>SKI</h1>
-  <p>Vitesse, vitesse max, altitude, dénivelé et descentes de la journée.</p>
+  <p>Vitesse, dénivelé, descentes, g en virage et sauts de la journée.</p>
   <p>À regarder à l'arrêt ou sur le télésiège, pas en descente.</p>
   <button id="go" autofocus>Démarrer</button>
-  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v1</p>
+  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v2</p>
 </div>
 <div id="stage"><canvas id="c" tabindex="0" aria-label="Ski : vitesse et dénivelé"></canvas></div>
 <script>
@@ -45,19 +45,21 @@
   function todayKey() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
   function fresh() {
     return { day: todayKey(), runs: 0, drop: 0, gain: 0, dist: 0, max: 0, skiTime: 0,
-             mode: 'attente', dropAcc: 0, gainAcc: 0, run: null, lastRun: null };
+             mode: 'attente', dropAcc: 0, gainAcc: 0, run: null, lastRun: null,
+             gMax: 0, turns: 0, jumps: 0, airBest: 0, history: [] };
   }
   var S = fresh();                       // totaux de la journée (sauvegardés)
   var live = { screen: 'start', page: 0, last: null, altS: null, refAlt: null, speeds: [], speed: null,
-               acc: null, lastFixAt: 0, slowSince: 0, err: null, hasAlt: false, confirmReset: 0 };
+               acc: null, lastFixAt: 0, slowSince: 0, err: null, hasAlt: false, confirmReset: 0,
+               g: null, hasMotion: false, lastAir: null, flash: null };
   try {
-    var saved = JSON.parse(localStorage.getItem('ski.v1') || 'null');
-    if (saved && saved.day === todayKey()) { S = saved; if (S.mode !== 'attente') S.mode = 'attente'; S.dropAcc = 0; S.gainAcc = 0; S.run = null; }
+    var saved = JSON.parse(localStorage.getItem('ski.v2') || 'null');
+    if (saved && saved.day === todayKey()) { S = saved; if (S.mode !== 'attente') S.mode = 'attente'; S.dropAcc = 0; S.gainAcc = 0; S.run = null; if (!Array.isArray(S.history)) S.history = []; }
   } catch (e) {}
   var lastSave = 0;
   function save(force) {
     var now = Date.now(); if (!force && now - lastSave < 5000) return; lastSave = now;
-    try { localStorage.setItem('ski.v1', JSON.stringify(S)); } catch (e) {}
+    try { localStorage.setItem('ski.v2', JSON.stringify(S)); } catch (e) {}
   }
 
   function haversine(a, b) {
@@ -76,13 +78,18 @@
       if (S.dropAcc >= 10) S.gainAcc = 0;
       if (S.mode === 'descente' && S.run) S.run.drop += inc;
       if (S.mode !== 'descente' && S.dropAcc >= TRIGGER) {
-        S.mode = 'descente'; S.runs += 1; S.run = { drop: S.dropAcc, max: 0, start: t };
+        S.mode = 'descente'; S.runs += 1; S.run = { n: S.runs, drop: S.dropAcc, max: 0, start: t, dist: 0, gMax: 0, turns: 0, air: 0 };
       }
     } else if (d >= STEP) {             // on remonte
       live.refAlt = alt; S.gain += d; S.gainAcc += d;
       if (S.gainAcc >= 10) S.dropAcc = 0;
       if (S.gainAcc >= TRIGGER && S.mode !== 'remontee') {
-        if (S.mode === 'descente' && S.run) { S.run.dur = Math.max(0, t - S.run.start); S.lastRun = S.run; S.run = null; }
+        if (S.mode === 'descente' && S.run) {
+          S.run.dur = Math.max(0, t - S.run.start); S.lastRun = S.run;
+          S.history.push(S.run); if (S.history.length > 8) S.history.shift();
+          if (S.runs > 1 && S.run.max > 20 && S.run.max >= S.max - 0.01) live.flash = { text: 'RECORD DU JOUR · ' + Math.round(S.run.max) + ' km/h', until: Date.now() + 45000 };
+          S.run = null;
+        }
         S.mode = 'remontee';
       }
     }
@@ -114,7 +121,7 @@
 
     if (prev) {
       if (gap) { if (d > 30 && d < 6000) S.dist += d; }
-      else if (kmh != null && kmh > 3) S.dist += d;
+      else if (kmh != null && kmh > 3) { S.dist += d; if (S.mode === 'descente' && S.run) S.run.dist += d; }
     }
     if (f.alt != null && isFinite(f.alt)) {
       live.hasAlt = true;
@@ -123,6 +130,65 @@
     }
     if (live.speed != null && live.speed < 2) { if (!live.slowSince) live.slowSince = Date.now(); } else live.slowSince = 0;
     live.last = f; save(false);
+  }
+
+  // ---- mouvement (capteur dans les lunettes, donc sur la tête) : g encaissés, sauts, virages
+  var M = { t: 0, gLP: 1, gs: null, e: null, cuu: 0, cvv: 0, cuv: 0, sLP: 0, sign: 0, lastTurn: 0, ffStart: 0 };
+  function moving(minKmh) { return live.speed != null && live.speed >= minKmh && Date.now() - live.lastFixAt < 8000; }
+  function onMotionSample(x, y, z, t) {
+    if (x == null || y == null || z == null) return;
+    var dt = M.t ? (t - M.t) / 1000 : 0; M.t = t;
+    if (dt <= 0 || dt > 0.5) { M.gs = M.gs || [x, y, z]; M.ffStart = 0; return; }
+    live.hasMotion = true;
+    var a = [x, y, z], mag = Math.sqrt(x * x + y * y + z * z);
+    // g lissés sur ~0,3 s pour ignorer les chocs et vibrations
+    M.gLP += (mag / 9.80665 - M.gLP) * (dt / (0.3 + dt)); live.g = M.gLP;
+    var inRun = S.mode === 'descente' && S.run;
+    if (moving(15) && M.gLP < 5) { if (M.gLP > S.gMax) S.gMax = M.gLP; if (inRun && M.gLP > S.run.gMax) S.run.gMax = M.gLP; }
+    // saut : quasi-apesanteur pendant au moins 0,22 s
+    if (mag < 3) { if (!M.ffStart) M.ffStart = t; }
+    else if (M.ffStart) {
+      var air = t - M.ffStart; M.ffStart = 0;
+      if (air >= 220 && air < 4000 && moving(10)) {
+        S.jumps += 1; if (air > S.airBest) S.airBest = air; if (inRun && air > S.run.air) S.run.air = air;
+        live.lastAir = { ms: air, at: Date.now() };
+      }
+    }
+    // virages : oscillation de l'accélération horizontale le long de son axe dominant
+    var k = dt / (8 + dt), gs = M.gs || (M.gs = a.slice());
+    gs[0] += (x - gs[0]) * k; gs[1] += (y - gs[1]) * k; gs[2] += (z - gs[2]) * k;
+    var gg = gs[0] * gs[0] + gs[1] * gs[1] + gs[2] * gs[2]; if (gg < 1) return;
+    var dot = (x * gs[0] + y * gs[1] + z * gs[2]) / gg;
+    var hv = [x - gs[0] * dot, y - gs[1] * dot, z - gs[2] * dot];
+    var v = 0; if (Math.abs(gs[1]) > Math.abs(gs[v])) v = 1; if (Math.abs(gs[2]) > Math.abs(gs[v])) v = 2;
+    var u1 = hv[(v + 1) % 3], u2 = hv[(v + 2) % 3], kc = dt / (15 + dt);
+    M.cuu += (u1 * u1 - M.cuu) * kc; M.cvv += (u2 * u2 - M.cvv) * kc; M.cuv += (u1 * u2 - M.cuv) * kc;
+    var th = 0.5 * Math.atan2(2 * M.cuv, M.cuu - M.cvv);
+    // l'axe dominant n'a pas de sens propre : on garde celui du calcul précédent pour ne pas inverser le signe
+    var e1 = Math.cos(th), e2 = Math.sin(th);
+    if (M.e && (e1 * M.e[0] + e2 * M.e[1]) < 0) { e1 = -e1; e2 = -e2; }
+    M.e = [e1, e2];
+    M.sLP += ((u1 * e1 + u2 * e2) - M.sLP) * (dt / (0.25 + dt));
+    var sg = M.sLP > 1.5 ? 1 : (M.sLP < -1.5 ? -1 : 0);
+    if (sg && sg !== M.sign) {
+      if (M.sign && inRun && moving(12) && t - M.lastTurn > 500) { S.turns += 1; S.run.turns += 1; }
+      M.sign = sg; M.lastTurn = t;
+    }
+  }
+  var motionOn = false;
+  function attachMotion() {
+    if (motionOn) return; motionOn = true;
+    window.addEventListener('devicemotion', function (e) {
+      var g = e.accelerationIncludingGravity; if (!g) return;
+      onMotionSample(g.x, g.y, g.z, performance.now());
+    });
+  }
+  function requestMotion() {
+    var DM = window.DeviceMotionEvent; if (!DM) return;
+    if (typeof DM.requestPermission === 'function') {
+      setTimeout(attachMotion, 1500);
+      try { DM.requestPermission().then(attachMotion).catch(attachMotion); } catch (e) { attachMotion(); }
+    } else attachMotion();
   }
 
   var watchId = null;
@@ -145,11 +211,13 @@
     if (document.hidden) { stopWatch(); save(true); } else startWatch();
   });
 
+  var NPAGES = 4, TITLES = ['En direct', 'Virages', 'Descentes', 'Journée'];
   // ---- entrées
   function start() {
     if (live.screen !== 'start') return;
     live.screen = 'main'; startEl.classList.add('hidden');
     try { canvas.focus(); } catch (e) {}
+    try { requestMotion(); } catch (e) {}
     startWatch();
   }
   goBtn.addEventListener('click', start);
@@ -163,7 +231,8 @@
       return;
     }
     live.confirmReset = 0;
-    if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowUp') live.page = 1 - live.page;
+    if (k === 'ArrowRight' || k === 'ArrowDown') live.page = (live.page + 1) % NPAGES;
+    else if (k === 'ArrowLeft' || k === 'ArrowUp') live.page = (live.page + NPAGES - 1) % NPAGES;
   }
   window.addEventListener('keydown', function (e) {
     if (live.screen === 'start') { e.preventDefault(); start(); return; }
@@ -174,7 +243,7 @@
   canvas.addEventListener('pointerdown', function (e) { down = { x: e.clientX, y: e.clientY }; });
   canvas.addEventListener('pointerup', function (e) {
     if (!down) return; var dx = e.clientX - down.x, dy = e.clientY - down.y; down = null;
-    if (Math.hypot(dx, dy) < 24) action('Enter'); else action('ArrowRight');
+    if (Math.hypot(dx, dy) < 24) action('Enter'); else action(dx < 0 || (Math.abs(dy) > Math.abs(dx) && dy < 0) ? 'ArrowRight' : 'ArrowLeft');
   });
 
   // ---- rendu
@@ -200,7 +269,7 @@
     ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(24, 58); ctx.lineTo(576, 58); ctx.stroke();
   }
   function footer() {
-    for (var i = 0; i < 2; i++) { ctx.fillStyle = i === live.page ? C.cyan : C.dim; ctx.beginPath(); ctx.arc(300 + (i - 0.5) * 26, 574, i === live.page ? 7 : 5, 0, Math.PI * 2); ctx.fill(); }
+    for (var i = 0; i < NPAGES; i++) { ctx.fillStyle = i === live.page ? C.cyan : C.dim; ctx.beginPath(); ctx.arc(300 + (i - (NPAGES - 1) / 2) * 26, 574, i === live.page ? 7 : 5, 0, Math.PI * 2); ctx.fill(); }
     font(18, 600);
     if (Date.now() - live.confirmReset < 3500) text('Pince encore pour tout remettre à zéro', 300, 548, C.warn, 'center');
     text('◀ ▶ page', 24, 580, C.dim); text('● zéro', 576, 580, C.dim, 'right');
@@ -221,6 +290,7 @@
     var label, col;
     if (live.err) { label = live.err; col = C.warn; }
     else if (stale) { label = live.lastFixAt ? 'SIGNAL PERDU' : 'RECHERCHE GPS…'; col = C.warn; }
+    else if (live.flash && Date.now() < live.flash.until) { label = live.flash.text; col = C.green; }
     else if (stopped) { label = 'ARRÊT'; col = C.dim; }
     else if (S.mode === 'descente') { label = 'DESCENTE ' + S.runs; col = C.amber; }
     else if (S.mode === 'remontee') { label = 'REMONTÉE'; col = C.cyan; }
@@ -228,7 +298,9 @@
     font(24, 800); var w = ctx.measureText(label).width + 40;
     ctx.strokeStyle = col; ctx.lineWidth = 3; rr(300 - w / 2, 340, w, 46, 23); ctx.stroke();
     text(label, 300, 372, col, 'center');
-    if (S.mode === 'descente' && S.run && !stale) { font(20, 600); text('−' + fmt(S.run.drop) + ' m sur cette descente', 300, 416, C.soft, 'center'); }
+    font(20, 600);
+    if (S.mode === 'descente' && S.run && !stale) text('−' + fmt(S.run.drop) + ' m sur cette descente', 300, 416, C.soft, 'center');
+    else if (S.lastRun) text(fit('Dernière : ' + runLine(S.lastRun), 560), 300, 416, C.soft, 'center');
     tile(104, 'MAX', fmt(S.max), 'km/h', C.amber);
     tile(300, 'ALTITUDE', live.altS == null ? '––' : fmt(live.altS), 'm');
     tile(496, 'DÉNIVELÉ −', live.hasAlt || S.drop ? fmt(S.drop) : '––', 'm', C.cyan);
@@ -250,18 +322,64 @@
     }
     if (!live.hasAlt && live.lastFixAt) { font(19, 600); text('Altitude non fournie par le téléphone : dénivelé indisponible', 300, 522, C.warn, 'center'); }
   }
+  function fit(t, maxW) { if (ctx.measureText(t).width <= maxW) return t; while (t.length > 2 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1); return t + '…'; }
+  function fmtG(g) { return (g || 0).toFixed(1).replace('.', ','); }
+  function slope(r) { return r && r.dist > 50 ? Math.round(r.drop / r.dist * 100) : null; }
+  function runLine(r) {
+    var parts = ['−' + fmt(r.drop) + ' m', fmt(r.max) + ' km/h'];
+    if (r.turns) parts.push(r.turns + ' virages'); if (r.gMax > 1.05) parts.push(fmtG(r.gMax) + ' g');
+    return parts.join(' · ');
+  }
+  function pageTurns() {
+    if (!live.hasMotion) {
+      font(26, 700); text('Capteurs de mouvement', 300, 250, C.warn, 'center'); text('indisponibles', 300, 286, C.warn, 'center');
+      font(20, 600); text('Les g, les virages et les sauts restent vides.', 300, 330, C.soft, 'center');
+      return;
+    }
+    // jauge de g, de 0 à 3
+    var g = live.g == null ? 1 : live.g, f = Math.max(0, Math.min(1, g / 3)), a0 = Math.PI * 0.8, a1 = Math.PI * 2.2;
+    ctx.lineCap = 'round'; ctx.lineWidth = 22; ctx.strokeStyle = '#1b3a4a';
+    ctx.beginPath(); ctx.arc(300, 250, 150, a0, a1); ctx.stroke();
+    ctx.strokeStyle = g >= 2 ? C.amber : C.cyan; ctx.beginPath(); ctx.arc(300, 250, 150, a0, a0 + (a1 - a0) * Math.max(0.01, f)); ctx.stroke();
+    font(110, 800); text(fmtG(g), 300, 280, C.white, 'center');
+    font(28, 700); text('g', 300, 322, C.soft, 'center');
+    var r = (S.mode === 'descente' && S.run) ? S.run : S.lastRun;
+    tile(104, 'G MAX', S.gMax > 1.05 ? fmtG(S.gMax) : '––', 'aujourd’hui', C.amber);
+    tile(300, 'VIRAGES', r ? String(r.turns || 0) : '––', r && r === S.run ? 'cette descente' : 'dernière descente');
+    tile(496, 'SAUT', S.airBest ? (S.airBest / 1000).toFixed(2).replace('.', ',') : '––', S.jumps ? S.jumps + (S.jumps > 1 ? ' sauts · s' : ' saut · s') : 'secondes', C.cyan);
+    if (live.lastAir && Date.now() - live.lastAir.at < 20000) { font(22, 800); text('SAUT · ' + (live.lastAir.ms / 1000).toFixed(2).replace('.', ',') + ' s', 300, 420, C.green, 'center'); }
+  }
+  function pageRuns() {
+    var cols = [40, 190, 320, 440, 576];
+    font(17, 700);
+    text('N°', cols[0], 96, C.dim, 'center'); text('DÉNIVELÉ', cols[1], 96, C.dim, 'right'); text('MAX', cols[2], 96, C.dim, 'right');
+    text('PENTE', cols[3], 96, C.dim, 'right'); text('VIRAGES', cols[4], 96, C.dim, 'right');
+    var list = S.history.slice(-7).reverse();
+    if (S.mode === 'descente' && S.run) list.unshift(S.run);
+    list = list.slice(0, 7);
+    if (!list.length) { font(24, 600); text('Aucune descente pour l’instant', 300, 280, C.soft, 'center'); return; }
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i], y = 142 + i * 56, cur = r === S.run, sl = slope(r);
+      font(26, 800); text(String(r.n || ''), cols[0], y, cur ? C.amber : C.cyan, 'center');
+      font(28, 800); text('−' + fmt(r.drop) + ' m', cols[1], y, C.white, 'right');
+      font(26, 700); text(fmt(r.max), cols[2], y, C.amber, 'right');
+      font(26, 600); text(sl == null ? '––' : sl + ' %', cols[3], y, C.soft, 'right');
+      text(r.turns ? String(r.turns) : '––', cols[4], y, C.soft, 'right');
+      font(16, 600); text(cur ? 'en cours' : fmtDur(r.dur), cols[1], y + 20, C.dim, 'right');
+    }
+  }
   function draw() {
     requestAnimationFrame(draw);
     var k = canvas.width / 600; ctx.setTransform(k, 0, 0, k, 0, 0);
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 600, 600);
     if (live.screen !== 'main') return;
     ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
-    header(live.page === 0 ? 'En direct' : 'Journée');
-    if (live.page === 0) pageLive(); else pageDay();
+    header(TITLES[live.page]);
+    if (live.page === 0) pageLive(); else if (live.page === 1) pageTurns(); else if (live.page === 2) pageRuns(); else pageDay();
     footer();
   }
   requestAnimationFrame(draw);
-  window.__ski = { S: function () { return S; }, live: live, feed: onFix, start: start, action: action };
+  window.__ski = { S: function () { return S; }, live: live, feed: onFix, motion: onMotionSample, start: start, action: action };
   goBtn.focus();
 })();
 </script>
