@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Sommets</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    -webkit-user-select: none; user-select: none; touch-action: none;
+  }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 100vh); height: min(100vw, 100vh); display: block; outline: none; }
+  #start {
+    position: fixed; inset: 0; background: #000; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 4vmin; padding: 7vmin; box-sizing: border-box;
+  }
+  #start h1 { margin: 0; font-size: 11vmin; letter-spacing: 0.12em; font-weight: 800; color: #ffc247; }
+  #start p { margin: 0; font-size: 4.4vmin; line-height: 1.35; max-width: 80vmin; color: #e8f6ff; }
+  #go {
+    font: inherit; font-size: 6vmin; font-weight: 700; color: #000; background: #7fe3ff;
+    border: 0.8vmin solid #7fe3ff; border-radius: 99vmin; padding: 2.4vmin 9vmin; margin-top: 2vmin;
+  }
+  #go:focus { outline: none; background: #fff; border-color: #ffc247; box-shadow: 0 0 0 1.2vmin rgba(255,194,71,.55); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>SOMMETS</h1>
+  <p>Regarde l'horizon&nbsp;: le nom, l'altitude et la distance des sommets s'affichent dans la direction où tu tournes la tête.</p>
+  <p>L'app utilise ta position et l'orientation des lunettes.</p>
+  <button id="go" autofocus>Démarrer</button>
+</div>
+<div id="stage"><canvas id="c" tabindex="0" aria-label="Sommets : repérage des montagnes"></canvas></div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------
+  // Sommets : [nom, latitude, longitude, altitude (m), rang 1-3]
+  // Coordonnées approximatives (précision visée : quelques centaines de m).
+  // ---------------------------------------------------------------------
+  var PEAKS = [
+    // Massif du Mont-Blanc
+    ["Mont Blanc", 45.8326, 6.8652, 4806, 3],
+    ["Dôme du Goûter", 45.8436, 6.8433, 4304, 1],
+    ["Aig. de Bionnassay", 45.8358, 6.8183, 4052, 1],
+    ["Aiguille du Midi", 45.8793, 6.8874, 3842, 2],
+    ["Aiguille Verte", 45.9347, 6.9700, 4122, 2],
+    ["Grandes Jorasses", 45.8689, 6.9883, 4208, 2],
+    ["Aig. d'Argentière", 45.9525, 7.0147, 3901, 1],
+    ["Mont Dolent", 45.9225, 7.0464, 3820, 1],
+    ["Aiguille du Tour", 45.9925, 7.0103, 3540, 1],
+    ["Mont Buet", 46.0247, 6.8525, 3096, 2],
+    ["Tour Sallière", 46.1244, 6.9300, 3220, 1],
+    // Chablais, Haute-Savoie
+    ["Dents du Midi", 46.1611, 6.9236, 3257, 3],
+    ["Dent d'Oche", 46.3531, 6.7314, 2221, 3],
+    ["Cornettes de Bise", 46.3319, 6.7858, 2432, 2],
+    ["Le Grammont", 46.3569, 6.8228, 2172, 2],
+    ["Le Môle", 46.1067, 6.4556, 1863, 2],
+    ["Les Voirons", 46.2220, 6.3560, 1480, 1],
+    ["Le Salève", 46.0940, 6.1450, 1379, 2],
+    ["Pointe Percée", 45.9558, 6.5544, 2750, 1],
+    ["La Tournette", 45.8322, 6.2869, 2351, 1],
+    // Alpes vaudoises
+    ["Les Diablerets", 46.3039, 7.1894, 3210, 3],
+    ["Oldenhorn", 46.3261, 7.2203, 3123, 1],
+    ["Grand Muveran", 46.2375, 7.1264, 3051, 2],
+    ["Dent de Morcles", 46.1997, 7.0786, 2969, 2],
+    ["L'Argentine", 46.2706, 7.1194, 2422, 1],
+    ["Le Chamossaire", 46.3256, 7.0714, 2112, 2],
+    ["Pic Chaussy", 46.3739, 7.1106, 2351, 1],
+    ["Tour d'Aï", 46.3636, 7.0019, 2331, 2],
+    ["Rochers de Naye", 46.4319, 6.9764, 2042, 2],
+    ["Dent de Jaman", 46.4497, 6.9769, 1875, 2],
+    ["Mont Pèlerin", 46.4950, 6.8189, 1080, 1],
+    // Préalpes fribourgeoises
+    ["Le Moléson", 46.5489, 7.0172, 2002, 2],
+    ["Vanil Noir", 46.5308, 7.1464, 2389, 2],
+    ["Dent de Lys", 46.5042, 7.0131, 2014, 1],
+    // Jura
+    ["La Dôle", 46.4256, 6.0997, 1677, 3],
+    ["Mont Tendre", 46.5944, 6.3097, 1679, 2],
+    ["Dent de Vaulion", 46.6842, 6.3511, 1483, 2],
+    ["Le Suchet", 46.7722, 6.4683, 1588, 1],
+    ["Le Chasseron", 46.8517, 6.5386, 1607, 2],
+    ["Crêt de la Neige", 46.2706, 5.9397, 1720, 2],
+    ["Chasseral", 47.1330, 7.0594, 1606, 2],
+    // Valais
+    ["Grand Combin", 45.9375, 7.2992, 4314, 3],
+    ["Mont Vélan", 45.8911, 7.2531, 3726, 1],
+    ["Le Catogne", 46.0650, 7.1040, 2598, 1],
+    ["Pierre Avoi", 46.1128, 7.1997, 2473, 1],
+    ["Grand Chavalard", 46.1783, 7.1108, 2899, 1],
+    ["Haut de Cry", 46.2445, 7.2158, 2969, 1],
+    ["Mont Fort", 46.0825, 7.3106, 3328, 2],
+    ["Rosablanche", 46.0611, 7.3417, 3336, 1],
+    ["Mont Blanc de Cheilon", 45.9997, 7.4281, 3870, 1],
+    ["Pigne d'Arolla", 45.9928, 7.4550, 3787, 1],
+    ["Dent Blanche", 46.0342, 7.6119, 4357, 2],
+    ["Cervin", 45.9764, 7.6586, 4478, 3],
+    ["Zinalrothorn", 46.0650, 7.6903, 4221, 1],
+    ["Weisshorn", 46.1014, 7.7161, 4506, 2],
+    ["Dom", 46.0939, 7.8589, 4545, 2],
+    ["Pointe Dufour", 45.9369, 7.8669, 4634, 3],
+    ["Wildhorn", 46.3600, 7.3625, 3250, 2],
+    ["Wildstrubel", 46.4000, 7.5264, 3244, 2],
+    ["Balmhorn", 46.4233, 7.6944, 3698, 1],
+    ["Bietschhorn", 46.3917, 7.8508, 3934, 2],
+    ["Aletschhorn", 46.4650, 7.9931, 4194, 2],
+    // Oberland bernois
+    ["Blüemlisalp", 46.4875, 7.7719, 3661, 2],
+    ["Jungfrau", 46.5367, 7.9625, 4158, 3],
+    ["Mönch", 46.5586, 7.9972, 4110, 2],
+    ["Eiger", 46.5775, 8.0053, 3967, 3],
+    ["Finsteraarhorn", 46.5372, 8.1261, 4274, 2],
+    ["Niesen", 46.6447, 7.6519, 2362, 2],
+    ["Stockhorn", 46.6939, 7.5386, 2190, 1]
+  ];
+
+  var DEMO_POS = { lat: 46.5070, lon: 6.6270, alt: 375 };   // rive nord du Léman (démo)
+  var RANGES = [30, 60, 100, 150, 250];                       // km
+  var FOVS = [30, 50, 80];                                    // degrés affichés sur la largeur
+  var C = { white: '#ffffff', soft: '#cfefff', cyan: '#7fe3ff', amber: '#ffc247', dim: '#6fa8c4', warn: '#ff8a5c' };
+  var D2R = Math.PI / 180, EARTH = 6371000;
+  var FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
+
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d');
+  var startEl = document.getElementById('start');
+  var goBtn = document.getElementById('go');
+
+  var state = {
+    screen: 'start', calib: false,
+    rangeIdx: 2, fovIdx: 1,
+    pos: null, demo: false, posAcc: null,
+    offset: 0, manual: 150,
+    lastOri: 0, absolute: false, haveAbsStream: false,
+    vAxis: -1, tx: 0, ty: 0, hx: 0, hy: 1, hasHeading: false,
+    gpsCourse: null,
+    peaks: [], peaksKey: ''
+  };
+
+  try {
+    var s = JSON.parse(localStorage.getItem('sommets.v1') || '{}');
+    if (typeof s.offset === 'number') state.offset = s.offset;
+    if (typeof s.rangeIdx === 'number' && RANGES[s.rangeIdx]) state.rangeIdx = s.rangeIdx;
+    if (typeof s.fovIdx === 'number' && FOVS[s.fovIdx]) state.fovIdx = s.fovIdx;
+  } catch (e) {}
+  function save() {
+    try {
+      localStorage.setItem('sommets.v1', JSON.stringify({ offset: state.offset, rangeIdx: state.rangeIdx, fovIdx: state.fovIdx }));
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------------------------ géodésie
+  function norm360(a) { return ((a % 360) + 360) % 360; }
+  function diff180(a, b) { return ((a - b + 540) % 360) - 180; }
+  function bearingDist(lat1, lon1, lat2, lon2) {
+    var p1 = lat1 * D2R, p2 = lat2 * D2R, dl = (lon2 - lon1) * D2R;
+    var y = Math.sin(dl) * Math.cos(p2);
+    var x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+    var a = Math.pow(Math.sin((p2 - p1) / 2), 2) + Math.cos(p1) * Math.cos(p2) * Math.pow(Math.sin(dl / 2), 2);
+    return [norm360(Math.atan2(y, x) / D2R), 2 * EARTH * Math.asin(Math.min(1, Math.sqrt(a)))];
+  }
+  function rebuildPeaks() {
+    var p = state.pos; if (!p) { state.peaks = []; return; }
+    var range = RANGES[state.rangeIdx] * 1000;
+    var key = p.lat.toFixed(3) + ',' + p.lon.toFixed(3) + ',' + Math.round(p.alt / 20) + ',' + range;
+    if (key === state.peaksKey) return;
+    state.peaksKey = key;
+    var out = [];
+    for (var i = 0; i < PEAKS.length; i++) {
+      var k = PEAKS[i], bd = bearingDist(p.lat, p.lon, k[1], k[2]), d = bd[1];
+      if (d < 300 || d > range) continue;
+      // hauteur angulaire apparente, courbure terrestre et réfraction comprises
+      var ang = (Math.atan2(k[3] - p.alt, d) - d / (2 * EARTH * 1.17)) / D2R;
+      if (ang < -0.2) continue;
+      out.push({ name: k[0], elev: k[3], brg: bd[0], dist: d, ang: ang,
+                 score: k[4] * 40 + ang * 15 + k[3] / 100 - d / 5000 });
+    }
+    out.sort(function (a, b) { return b.score - a.score; });
+    state.peaks = out;
+  }
+
+  // ------------------------------------------------------------------ capteurs
+  function onOrientation(e) {
+    if (e.alpha == null || e.beta == null || e.gamma == null) return;
+    var isAbs = e.type === 'deviceorientationabsolute' || e.absolute === true;
+    var alpha = e.alpha;
+    if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) {
+      alpha = 360 - e.webkitCompassHeading; isAbs = true;
+    }
+    if (state.haveAbsStream && !isAbs) return;      // on garde le flux référencé au nord
+    if (isAbs) state.haveAbsStream = true;
+    state.absolute = isAbs;
+
+    var a = alpha * D2R, b = e.beta * D2R, g = e.gamma * D2R;
+    var cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+    // Matrice appareil -> monde (X est, Y nord, Z haut), convention W3C Z-X'-Y''
+    var m = [
+      [cA * cG - sA * sB * sG, -cB * sA, cG * sA * sB + cA * sG],
+      [cG * sA + cA * sB * sG,  cA * cB, sA * sG - cA * cG * sB],
+      [-cB * sG,                sB,      cB * cG]
+    ];
+    // L'axe de l'appareil le plus vertical est ignoré ; on suit le cap de l'axe suivant.
+    // L'écart constant avec la direction du regard est absorbé par le calibrage.
+    var best = 0;
+    for (var i = 1; i < 3; i++) if (Math.abs(m[2][i]) > Math.abs(m[2][best])) best = i;
+    if (state.vAxis < 0 || (best !== state.vAxis && Math.abs(m[2][best]) > 0.85)) state.vAxis = best;
+    var r = (state.vAxis + 1) % 3, east = m[0][r], north = m[1][r], len = Math.hypot(east, north);
+    if (len < 0.2) return;
+    state.tx = east / len; state.ty = north / len;
+    if (!state.hasHeading) { state.hx = state.tx; state.hy = state.ty; state.hasHeading = true; }
+    state.lastOri = performance.now();
+  }
+  function sensorLive() { return state.hasHeading && performance.now() - state.lastOri < 2500; }
+  function heading() {
+    if (!sensorLive()) return norm360(state.manual);
+    return norm360(Math.atan2(state.hx, state.hy) / D2R + state.offset);
+  }
+  function rawHeading() { return norm360(Math.atan2(state.hx, state.hy) / D2R); }
+
+  var listening = false;
+  function attachSensors() {
+    if (listening) return; listening = true;
+    window.addEventListener('deviceorientationabsolute', onOrientation);
+    window.addEventListener('deviceorientation', onOrientation);
+  }
+  function requestSensors() {
+    var DO = window.DeviceOrientationEvent;
+    if (!DO) return Promise.resolve();
+    if (typeof DO.requestPermission === 'function') {
+      return DO.requestPermission().then(function (r) { if (r === 'granted') attachSensors(); })
+        .catch(function () { attachSensors(); });
+    }
+    attachSensors(); return Promise.resolve();
+  }
+
+  var watchId = null, demoTimer = null;
+  function onPos(p) {
+    var c = p.coords;
+    state.pos = { lat: c.latitude, lon: c.longitude,
+                  alt: (typeof c.altitude === 'number' && !isNaN(c.altitude)) ? c.altitude : 450 };
+    state.posAcc = c.accuracy; state.demo = false;
+    state.altKnown = typeof c.altitude === 'number' && !isNaN(c.altitude);
+    state.gpsCourse = (typeof c.heading === 'number' && !isNaN(c.heading) && c.speed > 1.2) ? c.heading : null;
+    if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
+    rebuildPeaks();
+  }
+  function useDemo() {
+    if (state.pos) return;
+    state.pos = { lat: DEMO_POS.lat, lon: DEMO_POS.lon, alt: DEMO_POS.alt };
+    state.demo = true; state.posAcc = null; state.altKnown = true; rebuildPeaks();
+  }
+  function startLocation() {
+    if (!navigator.geolocation) { useDemo(); return; }
+    demoTimer = setTimeout(useDemo, 9000);
+    var onErr = function () { if (!state.pos) useDemo(); };
+    try {
+      navigator.geolocation.getCurrentPosition(onPos, onErr, { timeout: 8000 });
+      watchId = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true });
+    } catch (e) { useDemo(); }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (state.screen !== 'main' || !navigator.geolocation) return;
+    if (document.hidden) { if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; } }
+    else if (watchId == null) { try { watchId = navigator.geolocation.watchPosition(onPos, function () {}, { enableHighAccuracy: true }); } catch (e) {} }
+  });
+
+  // ------------------------------------------------------------------ entrées
+  function start() {
+    if (state.screen !== 'start') return;
+    state.screen = 'main';
+    startEl.classList.add('hidden');
+    canvas.focus();
+    requestSensors();
+    startLocation();
+  }
+  goBtn.addEventListener('click', start);
+
+  function action(key) {
+    if (state.screen !== 'main') return;
+    if (state.calib) {
+      if (key === 'ArrowLeft') state.offset = norm360(state.offset - 2);
+      else if (key === 'ArrowRight') state.offset = norm360(state.offset + 2);
+      else if (key === 'ArrowUp') state.offset = norm360(state.offset + 90);
+      else if (key === 'ArrowDown') {
+        if (state.gpsCourse != null) state.offset = norm360(state.gpsCourse - rawHeading());
+        else state.offset = norm360(state.offset - 90);
+      } else if (key === 'Enter') { state.calib = false; save(); }
+      return;
+    }
+    var live = sensorLive();
+    if (key === 'ArrowUp') { state.rangeIdx = Math.min(RANGES.length - 1, state.rangeIdx + 1); rebuildPeaks(); save(); }
+    else if (key === 'ArrowDown') { state.rangeIdx = Math.max(0, state.rangeIdx - 1); rebuildPeaks(); save(); }
+    else if (key === 'ArrowLeft') { if (live) { state.fovIdx = Math.max(0, state.fovIdx - 1); save(); } else state.manual = norm360(state.manual - 8); }
+    else if (key === 'ArrowRight') { if (live) { state.fovIdx = Math.min(FOVS.length - 1, state.fovIdx + 1); save(); } else state.manual = norm360(state.manual + 8); }
+    else if (key === 'Enter') { if (live) state.calib = true; else requestSensors(); }
+  }
+  window.addEventListener('keydown', function (e) {
+    if (state.screen !== 'main') return;
+    var k = e.key;
+    if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Enter') {
+      e.preventDefault(); action(k);
+    }
+  });
+  // Balayage / toucher : utile pour essayer sur un téléphone
+  var down = null;
+  canvas.addEventListener('pointerdown', function (e) { down = { x: e.clientX, y: e.clientY }; });
+  canvas.addEventListener('pointerup', function (e) {
+    if (!down) return;
+    var dx = e.clientX - down.x, dy = e.clientY - down.y; down = null;
+    if (Math.hypot(dx, dy) < 24) action('Enter');
+    else if (Math.abs(dx) > Math.abs(dy)) action(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
+    else action(dy > 0 ? 'ArrowDown' : 'ArrowUp');
+  });
+
+  // ------------------------------------------------------------------ rendu
+  function resize() {
+    var side = Math.max(1, Math.min(window.innerWidth, window.innerHeight));
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
+    canvas.width = canvas.height = Math.round(side * dpr);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  function font(px, weight) { ctx.font = (weight || 500) + ' ' + px + 'px ' + FONT; }
+  function text(t, x, y, color, align) { ctx.fillStyle = color; ctx.textAlign = align || 'center'; ctx.fillText(t, x, y); }
+  var CARD = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+  function card(d) { return CARD[Math.round(norm360(d) / 45) % 8]; }
+  function fmtM(n) { return Math.round(n).toLocaleString('fr-CH') + ' m'; }
+  function fmtKm(d) { var k = d / 1000; return (k < 10 ? k.toFixed(1).replace('.', ',') : Math.round(k)) + ' km'; }
+
+  function draw() {
+    requestAnimationFrame(draw);
+    var S = canvas.width / 600;
+    ctx.setTransform(S, 0, 0, S, 0, 0);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 600, 600);
+    if (state.screen !== 'main') return;
+    ctx.textBaseline = 'alphabetic'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+    // lissage du cap
+    state.hx += (state.tx - state.hx) * 0.18; state.hy += (state.ty - state.hy) * 0.18;
+    var live = sensorLive(), hdg = heading(), fov = FOVS[state.fovIdx], ppd = 600 / fov;
+    function X(b) { return 300 + diff180(b, hdg) * ppd; }
+
+    // --- cap et ruban de boussole
+    font(42, 800); text(Math.round(hdg) + '°', 292, 48, C.white, 'right');
+    font(30, 700); text(card(hdg), 306, 48, C.amber, 'left');
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, 68); ctx.lineTo(600, 68); ctx.stroke();
+    var step = fov <= 50 ? 5 : 10, first = Math.floor((hdg - fov / 2) / step) * step;
+    for (var d = first; d <= hdg + fov / 2 + step; d += step) {
+      var x = 300 + (d - hdg) * ppd, dd = norm360(d), major = dd % 30 === 0, isCard = dd % 45 === 0;
+      ctx.strokeStyle = major || isCard ? C.cyan : C.dim; ctx.lineWidth = major || isCard ? 3 : 2;
+      ctx.beginPath(); ctx.moveTo(x, 68); ctx.lineTo(x, major || isCard ? 86 : 78); ctx.stroke();
+      if (isCard) { font(22, 800); text(CARD[dd / 45], x, 110, C.cyan); }
+      else if (major) { font(19, 600); text(String(dd), x, 109, C.soft); }
+    }
+    ctx.fillStyle = C.amber; ctx.beginPath(); ctx.moveTo(300, 70); ctx.lineTo(291, 56); ctx.lineTo(309, 56); ctx.closePath(); ctx.fill();
+
+    // --- ligne d'horizon
+    var HY = 372;
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.setLineDash([3, 9]);
+    ctx.beginPath(); ctx.moveTo(0, HY); ctx.lineTo(600, HY); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = C.amber; ctx.beginPath(); ctx.moveTo(300, HY + 6); ctx.lineTo(292, HY + 20); ctx.lineTo(308, HY + 20); ctx.closePath(); ctx.fill();
+
+    // --- sommets visibles
+    var vis = [], i, p;
+    for (i = 0; i < state.peaks.length; i++) {
+      p = state.peaks[i]; var df = diff180(p.brg, hdg);
+      if (Math.abs(df) <= fov / 2 + 1) vis.push({ p: p, df: df, x: 300 + df * ppd });
+    }
+    var tol = Math.max(2.5, fov * 0.06), locked = null;
+    for (i = 0; i < vis.length; i++) if (Math.abs(vis[i].df) <= tol && (!locked || vis[i].p.score > locked.p.score)) locked = vis[i];
+    if (locked) { vis.splice(vis.indexOf(locked), 1); vis.unshift(locked); }
+
+    var ROWS = [150, 198, 246, 294], placed = [], shown = 0;
+    for (i = 0; i < vis.length; i++) {
+      var v = vis[i]; p = v.p;
+      var isLock = v === locked, h = 12 + Math.max(0, Math.min(6, p.ang)) * 7, apexY = HY - h;
+      var col = isLock ? C.amber : C.cyan, done = false;
+      if (shown < 7) {
+        font(22, 800); var w1 = ctx.measureText(p.name).width;
+        var sub = fmtM(p.elev) + ' · ' + fmtKm(p.dist);
+        font(17, 500); var w = Math.max(w1, ctx.measureText(sub).width) + 14;
+        var x0 = Math.max(6, Math.min(594 - w, v.x - w / 2)), x1 = x0 + w;
+        var lead = Math.max(x0 + 8, Math.min(x1 - 8, v.x));
+        if (v.x > -10 && v.x < 610) {
+          for (var r = ROWS.length - 1; r >= 0 && !done; r--) {
+            var ok = true;
+            for (var j = 0; j < placed.length && ok; j++) {
+              var q = placed[j];
+              if (q.row === r && x0 < q.x1 + 8 && x1 > q.x0 - 8) ok = false;
+              else if (q.row > r && lead > q.x0 - 6 && lead < q.x1 + 6) ok = false;
+              else if (q.row < r && q.lead > x0 - 6 && q.lead < x1 + 6) ok = false;
+            }
+            if (!ok) continue;
+            placed.push({ row: r, x0: x0, x1: x1, lead: lead }); done = true; shown++;
+            var y = ROWS[r];
+            ctx.strokeStyle = col; ctx.lineWidth = isLock ? 3 : 2; ctx.globalAlpha = isLock ? 1 : 0.75;
+            ctx.beginPath(); ctx.moveTo(v.x, apexY - 3); ctx.lineTo(lead, y + 26); ctx.stroke(); ctx.globalAlpha = 1;
+            font(22, 800); text(p.name, x0 + w / 2, y, isLock ? C.amber : C.white);
+            font(17, 500); text(sub, x0 + w / 2, y + 20, C.soft);
+          }
+        }
+      }
+      // silhouette du sommet
+      ctx.globalAlpha = done ? 1 : 0.32; ctx.strokeStyle = col; ctx.lineWidth = isLock ? 4 : 3;
+      ctx.beginPath(); ctx.moveTo(v.x - h * 0.75, HY); ctx.lineTo(v.x, apexY); ctx.lineTo(v.x + h * 0.75, HY); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // --- panneau du bas
+    if (state.calib) {
+      font(30, 800); text('CALIBRAGE', 300, 432, C.amber);
+      font(21, 500);
+      text('Fais face à un sommet connu, puis amène', 300, 466, C.white);
+      text('son nom au centre.', 300, 492, C.white);
+      font(20, 700);
+      text('◀ ▶ ajuster     ▲ +90°     ▼ ' + (state.gpsCourse != null ? 'cap GPS' : '−90°'), 300, 530, C.cyan);
+      text('●  valider   (décalage ' + Math.round(state.offset) + '°)', 300, 566, C.cyan);
+      return;
+    }
+    if (!state.pos) {
+      font(26, 700); text('Recherche de la position…', 300, 452, C.white);
+    } else if (locked) {
+      p = locked.p; font(40, 800);
+      var nm = p.name; while (ctx.measureText(nm).width > 580 && nm.length > 4) nm = nm.slice(0, -2) + '…';
+      text(nm, 300, 444, C.amber);
+      font(27, 600); text(fmtM(p.elev) + '  ·  ' + fmtKm(p.dist) + '  ·  ' + Math.round(p.brg) + '° ' + card(p.brg), 300, 484, C.white);
+    } else {
+      font(24, 600);
+      text(state.peaks.length ? 'Tourne la tête vers un sommet' : 'Aucun sommet à cette portée', 300, 458, C.soft);
+    }
+
+    var status = [];
+    if (state.demo) status.push('POSITION DE DÉMO');
+    else if (state.pos) status.push('GPS' + (state.posAcc != null ? ' ±' + Math.round(state.posAcc) + ' m' : ''));
+    if (state.pos && !state.demo) status.push('alt ' + (state.altKnown ? '' : '~') + Math.round(state.pos.alt) + ' m');
+    status.push('portée ' + RANGES[state.rangeIdx] + ' km'); status.push('champ ' + fov + '°');
+    font(18, 600); text(status.join('  ·  '), 300, 528, state.demo ? C.warn : C.soft);
+
+    font(19, 700);
+    if (!live) text('ORIENTATION INACTIVE  ·  ◀ ▶ tourner  ·  ● réessayer', 300, 568, C.warn);
+    else if (!state.absolute) text('BOUSSOLE RELATIVE  ·  ● calibrer   ▲▼ portée   ◀▶ champ', 300, 568, C.warn);
+    else text('▲▼ portée     ◀▶ champ     ● calibrer', 300, 568, C.cyan);
+  }
+  requestAnimationFrame(draw);
+
+  // accès pour les tests
+  window.__sommets = { state: state, action: action, start: start, onOrientation: onOrientation };
+  goBtn.focus();
+})();
+</script>
+</body>
+</html>
