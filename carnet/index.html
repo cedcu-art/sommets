@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="robots" content="noindex">
+<title>Carnet</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    -webkit-user-select: none; user-select: none; touch-action: none; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 100vh); height: min(100vw, 100vh); display: block; outline: none; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" tabindex="0" aria-label="Carnet recompo : tableau de bord"></canvas></div>
+<script>
+(function () {
+  'use strict';
+  // Tableau de bord nutrition pour Meta Ray-Ban Display (600 x 600, affichage additif).
+  // Les données viennent d'une adresse JSON passée une fois dans l'URL (?src=https://…) et gardée
+  // sur l'appareil. Sans source, la page affiche des données de démonstration.
+  var C = { white: '#ffffff', soft: '#cfe8dc', green: '#5ee6a8', amber: '#ffc247', cyan: '#7fe3ff', dim: '#5f8f7c', warn: '#ff8a5c', track: '#1f3a30' };
+  var FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
+  var canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+
+  var DEMO = {
+    demo: true, updated: '', date: '',
+    target_kcal: 2500, kcal: 1400, protein: 90, protein_goal: 180, carbs: 130, fat: 55, sugar: 28, sugar_ref: 50,
+    meals: [ { time: '07:00', label: 'Exemple : œufs, avocat, fruits rouges', kcal: 400, protein: 25 },
+             { time: '12:30', label: 'Exemple : poulet, patate douce', kcal: 700, protein: 50 },
+             { time: '16:00', label: 'Exemple : shake protéiné', kcal: 300, protein: 15 } ],
+    recovery: { pct: 70, hrv: 60, sleep_h: 7.5 },
+    sessions: [ { time: '12:00', label: 'Exemple : course · 5,0 km', kcal: 200 } ],
+    spend: 2500,
+    sport: { session: 'A', title: 'Exemple de séance', done: false },
+    advice: 'Exemple de conseil : 200 g de poisson, 250 g de patate douce, légumes verts à volonté. Environ 55 g de protéines.'
+  };
+
+  var state = { page: 0, data: null, src: null, err: null, lastFetch: 0, loading: false };
+  var PAGES = ['Aujourd’hui', 'Corps', 'Conseil'];
+
+  // ---- source des données
+  try {
+    var q = new URLSearchParams(location.search), s = q.get('src');
+    if (s === 'demo') { localStorage.removeItem('carnet.src'); }
+    else if (s && /^https:\/\//.test(s)) { localStorage.setItem('carnet.src', s); history.replaceState(null, '', location.pathname); }
+    state.src = localStorage.getItem('carnet.src');
+  } catch (e) {}
+
+  function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+  function load() {
+    if (!state.src) { state.data = DEMO; return; }
+    if (state.loading) return;
+    state.loading = true;
+    var ctl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 12000);
+    fetch(state.src + (state.src.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw new Error('http'); return r.json(); })
+      .then(function (d) {
+        if (!d || typeof d !== 'object') throw new Error('json');
+        if (d.error) { state.err = d.error === 'no_snapshot' ? 'Pas encore de données' : 'Relais : ' + d.error; return; }
+        state.data = d; state.err = null; state.lastFetch = Date.now();
+      })
+      .catch(function () { state.err = 'Source injoignable'; })
+      .then(function () { clearTimeout(timer); state.loading = false; });
+  }
+  load();
+  setInterval(function () { if (!document.hidden) load(); }, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
+
+  // ---- entrées
+  function action(k) {
+    if (k === 'ArrowRight' || k === 'ArrowDown') state.page = (state.page + 1) % PAGES.length;
+    else if (k === 'ArrowLeft' || k === 'ArrowUp') state.page = (state.page + PAGES.length - 1) % PAGES.length;
+    else if (k === 'Enter') load();
+  }
+  window.addEventListener('keydown', function (e) {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].indexOf(e.key) >= 0) { e.preventDefault(); action(e.key); }
+  });
+  var down = null;
+  canvas.addEventListener('pointerdown', function (e) { down = { x: e.clientX, y: e.clientY }; });
+  canvas.addEventListener('pointerup', function (e) {
+    if (!down) return; var dx = e.clientX - down.x, dy = e.clientY - down.y; down = null;
+    if (Math.hypot(dx, dy) < 24) action('Enter');
+    else if (Math.abs(dx) > Math.abs(dy)) action(dx < 0 ? 'ArrowRight' : 'ArrowLeft');
+    else action(dy < 0 ? 'ArrowDown' : 'ArrowUp');
+  });
+
+  // ---- rendu
+  function resize() {
+    var side = Math.max(1, Math.min(window.innerWidth, window.innerHeight)), dpr = Math.min(3, window.devicePixelRatio || 1);
+    canvas.width = canvas.height = Math.round(side * dpr);
+  }
+  window.addEventListener('resize', resize); resize();
+  function font(px, w) { ctx.font = (w || 500) + ' ' + px + 'px ' + FONT; }
+  function text(t, x, y, color, align) { ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.fillText(t, x, y); }
+  function fmt(n) { return Math.round(num(n)).toLocaleString('fr-CH'); }
+  function fit(t, maxW) { t = String(t || ''); if (ctx.measureText(t).width <= maxW) return t; while (t.length > 2 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1); return t + '…'; }
+  function wrap(t, maxW, maxLines) {
+    var words = String(t || '').replace(/\s+/g, ' ').trim().split(' '), lines = [], cur = '';
+    for (var i = 0; i < words.length; i++) {
+      var tryL = cur ? cur + ' ' + words[i] : words[i];
+      if (ctx.measureText(tryL).width <= maxW) cur = tryL;
+      else { if (cur) lines.push(cur); cur = words[i]; if (lines.length === maxLines) break; }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    else if (lines.length === maxLines && i < words.length) lines[maxLines - 1] = fit(lines[maxLines - 1] + ' …', maxW);
+    return lines;
+  }
+  function bar(x, y, w, h, frac, color) {
+    ctx.fillStyle = C.track; rr(x, y, w, h, h / 2); ctx.fill();
+    var f = Math.max(0, Math.min(1, frac));
+    if (f > 0) { ctx.fillStyle = color; rr(x, y, Math.max(h, w * f), h, h / 2); ctx.fill(); }
+  }
+  function rr(x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function ring(cx, cy, r, w, frac, color) {
+    ctx.lineWidth = w; ctx.lineCap = 'round';
+    ctx.strokeStyle = C.track; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+    var f = Math.max(0, Math.min(1, frac));
+    if (f > 0.005) { ctx.strokeStyle = color; ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f); ctx.stroke(); }
+  }
+
+  function header(d) {
+    font(22, 800); text('CARNET', 24, 40, C.green);
+    font(22, 600); text(PAGES[state.page], 126, 40, C.white);
+    var now = new Date(), iso = now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+    var old = !d.demo && d.date && d.date !== iso;
+    var right = d.demo ? 'DÉMO' : (state.err ? state.err : (old ? 'données du ' + String(d.date).slice(8, 10) + '.' + String(d.date).slice(5, 7)
+      : (d.updated ? 'màj ' + String(d.updated).slice(11, 16) : '')));
+    font(19, 700); text(right, 576, 40, d.demo || state.err || old ? C.warn : C.soft, 'right');
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(24, 56); ctx.lineTo(576, 56); ctx.stroke();
+  }
+  function footer() {
+    for (var i = 0; i < PAGES.length; i++) {
+      ctx.fillStyle = i === state.page ? C.green : C.dim;
+      ctx.beginPath(); ctx.arc(300 + (i - 1) * 26, 574, i === state.page ? 7 : 5, 0, Math.PI * 2); ctx.fill();
+    }
+    font(18, 600); text('◀ ▶ pages', 24, 580, C.dim); text('● actualiser', 576, 580, C.dim, 'right');
+  }
+
+  function pageToday(d) {
+    var target = num(d.target_kcal), eaten = num(d.kcal), left = target - eaten;
+    var pg = num(d.protein_goal) || 180, p = num(d.protein), sref = num(d.sugar_ref) || 50, sug = num(d.sugar);
+    // anneau calories
+    ring(160, 220, 108, 20, target ? eaten / target : 0, left < 0 ? C.warn : C.amber);
+    font(64, 800); text(fmt(Math.abs(left)), 160, 228, C.white, 'center');
+    font(21, 600); text(left >= 0 ? 'kcal restantes' : 'kcal au-dessus', 160, 260, left >= 0 ? C.amber : C.warn, 'center');
+    font(19, 500); text(fmt(eaten) + ' / ' + fmt(target), 160, 288, C.soft, 'center');
+    // protéines
+    font(22, 700); text('Protéines', 318, 122, C.green);
+    font(46, 800); text(fmt(p), 318, 170, C.white);
+    var wP = ctx.measureText(fmt(p)).width; font(22, 600); text(' / ' + fmt(pg) + ' g', 318 + wP, 170, C.soft);
+    bar(318, 184, 258, 14, p / pg, C.green);
+    font(20, 600); text(p >= pg ? 'Cible atteinte' : 'Reste ' + fmt(pg - p) + ' g', 318, 222, C.soft);
+    // sucres
+    font(22, 700); text('Sucres', 318, 268, sug > sref ? C.warn : C.cyan);
+    font(36, 800); text(fmt(sug) + ' g', 318, 306, C.white);
+    bar(318, 318, 258, 12, sug / sref, sug > sref ? C.warn : C.cyan);
+    font(18, 500); text('repère ' + fmt(sref) + ' g', 576, 306, C.soft, 'right');
+    // macros
+    font(21, 600);
+    text('Glucides ' + fmt(d.carbs) + ' g', 24, 388, C.soft); text('Lipides ' + fmt(d.fat) + ' g', 576, 388, C.soft, 'right');
+    // derniers repas
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(24, 406); ctx.lineTo(576, 406); ctx.stroke();
+    var meals = Array.isArray(d.meals) ? d.meals.slice(-3) : [];
+    if (!meals.length) { font(22, 600); text('Aucun repas noté aujourd’hui', 300, 470, C.soft, 'center'); }
+    for (var i = 0; i < meals.length; i++) {
+      var m = meals[i], y = 440 + i * 38;
+      font(20, 600); text(String(m.time || ''), 24, y, C.dim);
+      font(21, 600); text(fit(m.label || 'Repas', 320), 90, y, C.white);
+      font(20, 700); text(fmt(m.protein) + ' g · ' + fmt(m.kcal), 576, y, C.green, 'right');
+    }
+  }
+
+  function pageBody(d) {
+    var r = d.recovery || {}, pct = r.pct == null ? null : num(r.pct);
+    var col = pct == null ? C.dim : (pct >= 67 ? C.green : (pct >= 34 ? C.amber : C.warn));
+    ring(140, 190, 88, 18, pct == null ? 0 : pct / 100, col);
+    font(56, 800); text(pct == null ? '—' : fmt(pct), 140, 204, C.white, 'center');
+    font(19, 600); text('récup. %', 140, 232, col, 'center');
+    font(22, 700); text('Whoop', 270, 122, col);
+    font(24, 600);
+    text('HRV', 270, 164, C.soft); text(r.hrv == null ? '—' : fmt(r.hrv) + ' ms', 576, 164, C.white, 'right');
+    text('Sommeil', 270, 204, C.soft); text(r.sleep_h == null ? '—' : String(r.sleep_h).replace('.', ',') + ' h', 576, 204, C.white, 'right');
+    text('Dépense', 270, 244, C.soft); text(d.spend ? fmt(d.spend) + ' kcal' : '—', 576, 244, C.white, 'right');
+    text('Cible', 270, 284, C.soft); text(fmt(d.target_kcal) + ' kcal', 576, 284, C.amber, 'right');
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(24, 316); ctx.lineTo(576, 316); ctx.stroke();
+    font(22, 700); text('Séances du jour', 24, 352, C.cyan);
+    var s = Array.isArray(d.sessions) ? d.sessions.slice(0, 3) : [];
+    if (!s.length) { font(22, 600); text('Aucune séance enregistrée', 24, 392, C.soft); }
+    for (var i = 0; i < s.length; i++) {
+      var y = 392 + i * 38;
+      font(20, 600); text(String(s[i].time || ''), 24, y, C.dim);
+      font(22, 600); text(fit(s[i].label || 'Séance', 330), 90, y, C.white);
+      font(21, 700); text('+' + fmt(s[i].kcal), 576, y, C.amber, 'right');
+    }
+    var sp = d.sport;
+    if (sp && sp.session) {
+      font(21, 600);
+      var t = sp.session === 'repos' ? 'Muscu : repos aujourd’hui' : 'Muscu ' + sp.session + (sp.title ? ' · ' + sp.title : '') + (sp.done ? ' · faite' : ' · à faire');
+      text(fit(t, 552), 24, 526, sp.done ? C.green : C.soft);
+    }
+  }
+
+  function pageAdvice(d) {
+    font(22, 700); text('Prochain repas', 24, 100, C.amber);
+    font(29, 600);
+    var lines = wrap(d.advice || 'Pas de conseil pour l’instant. Il arrive avec les mises à jour de 6h25, 11h45 et 18h25.', 552, 9);
+    for (var i = 0; i < lines.length; i++) text(lines[i], 24, 146 + i * 42, C.white);
+    var left = num(d.target_kcal) - num(d.kcal), pl = (num(d.protein_goal) || 180) - num(d.protein);
+    font(21, 600);
+    text('Reste ' + fmt(Math.max(0, left)) + ' kcal · ' + fmt(Math.max(0, pl)) + ' g de protéines', 300, 536, C.soft, 'center');
+  }
+
+  function draw() {
+    requestAnimationFrame(draw);
+    var S = canvas.width / 600; ctx.setTransform(S, 0, 0, S, 0, 0);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 600, 600);
+    ctx.textBaseline = 'alphabetic';
+    var d = state.data;
+    if (!d) {
+      font(26, 700); text(state.err ? state.err : 'Chargement…', 300, 290, state.err ? C.warn : C.white, 'center');
+      font(20, 600); text('● réessayer', 300, 330, C.dim, 'center');
+      return;
+    }
+    header(d);
+    if (state.page === 0) pageToday(d); else if (state.page === 1) pageBody(d); else pageAdvice(d);
+    footer();
+  }
+  requestAnimationFrame(draw);
+  window.__carnet = { state: state, action: action };
+  try { canvas.focus(); } catch (e) {}
+})();
+</script>
+</body>
+</html>
