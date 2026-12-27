@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Ski</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    -webkit-user-select: none; user-select: none; touch-action: none; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 100vh); height: min(100vw, 100vh); display: block; outline: none; }
+  #start { position: fixed; inset: 0; background: #000; z-index: 2; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; gap: 4vmin; padding: 7vmin; box-sizing: border-box; }
+  #start h1 { margin: 0; font-size: 13vmin; letter-spacing: 0.14em; font-weight: 800; color: #7fe3ff; }
+  #start p { margin: 0; font-size: 4.4vmin; line-height: 1.35; max-width: 82vmin; color: #e8f6ff; }
+  #go { font: inherit; font-size: 6vmin; font-weight: 700; color: #000; background: #ffc247;
+    border: 0.8vmin solid #ffc247; border-radius: 99vmin; padding: 2.4vmin 9vmin; margin-top: 2vmin; }
+  #go:focus { outline: none; background: #fff; box-shadow: 0 0 0 1.2vmin rgba(127,227,255,.55); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>SKI</h1>
+  <p>Vitesse, vitesse max, altitude, dénivelé et descentes de la journée.</p>
+  <p>À regarder à l'arrêt ou sur le télésiège, pas en descente.</p>
+  <button id="go" autofocus>Démarrer</button>
+  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v1</p>
+</div>
+<div id="stage"><canvas id="c" tabindex="0" aria-label="Ski : vitesse et dénivelé"></canvas></div>
+<script>
+(function () {
+  'use strict';
+  // Suivi de ski pour Meta Ray-Ban Display (600 x 600, affichage additif).
+  // La position vient du téléphone appairé. Une web app ne suit la position que lorsqu'elle est
+  // affichée : après une coupure, le dénivelé et la distance sont rattrapés en ligne droite.
+  var C = { white: '#ffffff', soft: '#cfefff', cyan: '#7fe3ff', amber: '#ffc247', dim: '#5f93ad', warn: '#ff8a5c', green: '#5ee6a8' };
+  var FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
+  var D2R = Math.PI / 180, EARTH = 6371000;
+  var canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+  var startEl = document.getElementById('start'), goBtn = document.getElementById('go');
+
+  function todayKey() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function fresh() {
+    return { day: todayKey(), runs: 0, drop: 0, gain: 0, dist: 0, max: 0, skiTime: 0,
+             mode: 'attente', dropAcc: 0, gainAcc: 0, run: null, lastRun: null };
+  }
+  var S = fresh();                       // totaux de la journée (sauvegardés)
+  var live = { screen: 'start', page: 0, last: null, altS: null, refAlt: null, speeds: [], speed: null,
+               acc: null, lastFixAt: 0, slowSince: 0, err: null, hasAlt: false, confirmReset: 0 };
+  try {
+    var saved = JSON.parse(localStorage.getItem('ski.v1') || 'null');
+    if (saved && saved.day === todayKey()) { S = saved; if (S.mode !== 'attente') S.mode = 'attente'; S.dropAcc = 0; S.gainAcc = 0; S.run = null; }
+  } catch (e) {}
+  var lastSave = 0;
+  function save(force) {
+    var now = Date.now(); if (!force && now - lastSave < 5000) return; lastSave = now;
+    try { localStorage.setItem('ski.v1', JSON.stringify(S)); } catch (e) {}
+  }
+
+  function haversine(a, b) {
+    var p1 = a.lat * D2R, p2 = b.lat * D2R, dl = (b.lon - a.lon) * D2R;
+    var h = Math.pow(Math.sin((p2 - p1) / 2), 2) + Math.cos(p1) * Math.cos(p2) * Math.pow(Math.sin(dl / 2), 2);
+    return 2 * EARTH * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function median(a) { var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.floor(s.length / 2)]; }
+
+  var STEP = 4, TRIGGER = 25;           // m : pas d'hystérésis vertical, seuil de changement d'état
+  function vertical(alt, speedKmh, t) {
+    if (live.refAlt == null) { live.refAlt = alt; return; }
+    var d = alt - live.refAlt;
+    if (d <= -STEP) {                   // on descend
+      var inc = -d; live.refAlt = alt; S.drop += inc; S.dropAcc += inc;
+      if (S.dropAcc >= 10) S.gainAcc = 0;
+      if (S.mode === 'descente' && S.run) S.run.drop += inc;
+      if (S.mode !== 'descente' && S.dropAcc >= TRIGGER) {
+        S.mode = 'descente'; S.runs += 1; S.run = { drop: S.dropAcc, max: 0, start: t };
+      }
+    } else if (d >= STEP) {             // on remonte
+      live.refAlt = alt; S.gain += d; S.gainAcc += d;
+      if (S.gainAcc >= 10) S.dropAcc = 0;
+      if (S.gainAcc >= TRIGGER && S.mode !== 'remontee') {
+        if (S.mode === 'descente' && S.run) { S.run.dur = Math.max(0, t - S.run.start); S.lastRun = S.run; S.run = null; }
+        S.mode = 'remontee';
+      }
+    }
+  }
+
+  // Un point de position : lat, lon (degrés), alt (m ou null), acc (m), spd (m/s ou null), t (ms)
+  function onFix(f) {
+    live.err = null; live.acc = f.acc; live.lastFixAt = Date.now();
+    if (S.day !== todayKey()) { S = fresh(); live.refAlt = null; live.altS = null; }
+    if (f.acc != null && f.acc > 60) return;
+    var prev = live.last, dt = prev ? (f.t - prev.t) / 1000 : 0;
+    if (prev && dt <= 0) return;
+    var gap = !prev || dt > 20, d = prev ? haversine(prev, f) : 0, kmh = null;
+    if (f.spd != null && isFinite(f.spd) && f.spd >= 0) kmh = f.spd * 3.6;
+    else if (prev && !gap && dt >= 0.5) kmh = d / dt * 3.6;
+    if (kmh != null && kmh > 160) kmh = null;
+
+    if (kmh != null && !gap) {
+      live.speeds.push(kmh); if (live.speeds.length > 3) live.speeds.shift();
+      live.speed = median(live.speeds);
+      // vitesse max : deux mesures consécutives, pour écarter un saut de position isolé
+      if (live.speeds.length >= 2 && (f.acc == null || f.acc <= 30)) {
+        var two = Math.min(live.speeds[live.speeds.length - 1], live.speeds[live.speeds.length - 2]);
+        if (two > S.max) S.max = two;
+        if (S.mode === 'descente' && S.run && two > S.run.max) S.run.max = two;
+      }
+      if (S.mode === 'descente' && kmh > 5) S.skiTime += dt * 1000;
+    } else if (gap) { live.speeds = []; live.speed = kmh; }
+
+    if (prev) {
+      if (gap) { if (d > 30 && d < 6000) S.dist += d; }
+      else if (kmh != null && kmh > 3) S.dist += d;
+    }
+    if (f.alt != null && isFinite(f.alt)) {
+      live.hasAlt = true;
+      live.altS = (gap || live.altS == null) ? f.alt : live.altS + (f.alt - live.altS) * 0.4;
+      vertical(live.altS, kmh, f.t);
+    }
+    if (live.speed != null && live.speed < 2) { if (!live.slowSince) live.slowSince = Date.now(); } else live.slowSince = 0;
+    live.last = f; save(false);
+  }
+
+  var watchId = null;
+  function startWatch() {
+    if (!navigator.geolocation) { live.err = 'Position indisponible'; return; }
+    if (watchId != null) return;
+    try {
+      watchId = navigator.geolocation.watchPosition(function (p) {
+        var c = p.coords;
+        onFix({ lat: c.latitude, lon: c.longitude, alt: (typeof c.altitude === 'number' && !isNaN(c.altitude)) ? c.altitude : null,
+                acc: c.accuracy, spd: (typeof c.speed === 'number' && !isNaN(c.speed)) ? c.speed : null, t: p.timestamp || Date.now() });
+      }, function (e) {
+        live.err = e && e.code === 1 ? 'Position refusée' : 'Position introuvable';
+      }, { enableHighAccuracy: true });
+    } catch (e) { live.err = 'Position indisponible'; }
+  }
+  function stopWatch() { if (watchId != null && navigator.geolocation) { navigator.geolocation.clearWatch(watchId); watchId = null; } }
+  document.addEventListener('visibilitychange', function () {
+    if (live.screen !== 'main') return;
+    if (document.hidden) { stopWatch(); save(true); } else startWatch();
+  });
+
+  // ---- entrées
+  function start() {
+    if (live.screen !== 'start') return;
+    live.screen = 'main'; startEl.classList.add('hidden');
+    try { canvas.focus(); } catch (e) {}
+    startWatch();
+  }
+  goBtn.addEventListener('click', start);
+  startEl.addEventListener('click', start);
+  startEl.addEventListener('pointerup', start);
+  function action(k) {
+    if (live.screen !== 'main') return;
+    if (k === 'Enter') {
+      if (Date.now() - live.confirmReset < 3500) { S = fresh(); live.refAlt = null; live.speeds = []; live.confirmReset = 0; save(true); }
+      else live.confirmReset = Date.now();
+      return;
+    }
+    live.confirmReset = 0;
+    if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowUp') live.page = 1 - live.page;
+  }
+  window.addEventListener('keydown', function (e) {
+    if (live.screen === 'start') { e.preventDefault(); start(); return; }
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].indexOf(e.key) >= 0) { e.preventDefault(); action(e.key); }
+  });
+  window.addEventListener('keyup', function (e) { if (live.screen === 'start' && e.key === 'Enter') start(); });
+  var down = null;
+  canvas.addEventListener('pointerdown', function (e) { down = { x: e.clientX, y: e.clientY }; });
+  canvas.addEventListener('pointerup', function (e) {
+    if (!down) return; var dx = e.clientX - down.x, dy = e.clientY - down.y; down = null;
+    if (Math.hypot(dx, dy) < 24) action('Enter'); else action('ArrowRight');
+  });
+
+  // ---- rendu
+  function resize() {
+    var side = Math.max(1, Math.min(window.innerWidth, window.innerHeight)), dpr = Math.min(3, window.devicePixelRatio || 1);
+    canvas.width = canvas.height = Math.round(side * dpr);
+  }
+  window.addEventListener('resize', resize); resize();
+  function font(px, w) { ctx.font = (w || 500) + ' ' + px + 'px ' + FONT; }
+  function text(t, x, y, color, align) { ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.fillText(t, x, y); }
+  function fmt(n) { return Math.round(n || 0).toLocaleString('fr-CH'); }
+  function fmtKm(m) { var k = (m || 0) / 1000; return (k < 10 ? k.toFixed(1).replace('.', ',') : Math.round(k)) + ' km'; }
+  function fmtDur(ms) { var s = Math.round((ms || 0) / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h ? h + ' h ' + ('0' + m).slice(-2) : m + ':' + ('0' + r).slice(-2); }
+  function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+
+  function header(title) {
+    var now = new Date();
+    font(24, 800); text('SKI', 24, 42, C.cyan);
+    font(22, 600); text(title, 82, 42, C.white);
+    font(24, 700); text(('0' + now.getHours()).slice(-2) + ':' + ('0' + now.getMinutes()).slice(-2), 576, 42, C.soft, 'right');
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(24, 58); ctx.lineTo(576, 58); ctx.stroke();
+  }
+  function footer() {
+    for (var i = 0; i < 2; i++) { ctx.fillStyle = i === live.page ? C.cyan : C.dim; ctx.beginPath(); ctx.arc(300 + (i - 0.5) * 26, 574, i === live.page ? 7 : 5, 0, Math.PI * 2); ctx.fill(); }
+    font(18, 600);
+    if (Date.now() - live.confirmReset < 3500) text('Pince encore pour tout remettre à zéro', 300, 548, C.warn, 'center');
+    text('◀ ▶ page', 24, 580, C.dim); text('● zéro', 576, 580, C.dim, 'right');
+  }
+  function tile(x, label, value, unit, color) {
+    font(18, 700); text(label, x, 452, C.dim, 'center');
+    font(44, 800); text(value, x, 500, color || C.white, 'center');
+    font(18, 600); text(unit, x, 526, C.soft, 'center');
+  }
+
+  function pageLive() {
+    var stale = !live.lastFixAt || Date.now() - live.lastFixAt > 8000;
+    var stopped = live.slowSince && Date.now() - live.slowSince > 10000;
+    var sp = (stale || live.speed == null) ? null : live.speed;
+    font(190, 800); text(sp == null ? '––' : String(Math.round(sp)), 300, 268, C.white, 'center');
+    font(30, 700); text('km/h', 300, 312, C.soft, 'center');
+    // état
+    var label, col;
+    if (live.err) { label = live.err; col = C.warn; }
+    else if (stale) { label = live.lastFixAt ? 'SIGNAL PERDU' : 'RECHERCHE GPS…'; col = C.warn; }
+    else if (stopped) { label = 'ARRÊT'; col = C.dim; }
+    else if (S.mode === 'descente') { label = 'DESCENTE ' + S.runs; col = C.amber; }
+    else if (S.mode === 'remontee') { label = 'REMONTÉE'; col = C.cyan; }
+    else { label = 'PRÊT'; col = C.green; }
+    font(24, 800); var w = ctx.measureText(label).width + 40;
+    ctx.strokeStyle = col; ctx.lineWidth = 3; rr(300 - w / 2, 340, w, 46, 23); ctx.stroke();
+    text(label, 300, 372, col, 'center');
+    if (S.mode === 'descente' && S.run && !stale) { font(20, 600); text('−' + fmt(S.run.drop) + ' m sur cette descente', 300, 416, C.soft, 'center'); }
+    tile(104, 'MAX', fmt(S.max), 'km/h', C.amber);
+    tile(300, 'ALTITUDE', live.altS == null ? '––' : fmt(live.altS), 'm');
+    tile(496, 'DÉNIVELÉ −', live.hasAlt || S.drop ? fmt(S.drop) : '––', 'm', C.cyan);
+  }
+  function row(y, label, value, color) { font(26, 600); text(label, 24, y, C.soft); font(30, 800); text(value, 576, y, color || C.white, 'right'); }
+  function pageDay() {
+    row(112, 'Descentes', String(S.runs), C.amber);
+    row(162, 'Dénivelé négatif', fmt(S.drop) + ' m', C.cyan);
+    row(212, 'Distance', fmtKm(S.dist));
+    row(262, 'Vitesse max', fmt(S.max) + ' km/h', C.amber);
+    row(312, 'Temps en descente', fmtDur(S.skiTime));
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(24, 340); ctx.lineTo(576, 340); ctx.stroke();
+    font(22, 700); text('Dernière descente', 24, 380, C.cyan);
+    var r = S.lastRun || (S.mode === 'descente' ? S.run : null);
+    if (!r) { font(24, 600); text('Pas encore de descente terminée', 24, 424, C.soft); }
+    else {
+      font(40, 800); text('−' + fmt(r.drop) + ' m', 24, 436, C.white);
+      font(26, 600); text(fmt(r.max) + ' km/h max' + (r.dur ? '  ·  ' + fmtDur(r.dur) : '  ·  en cours'), 24, 478, C.soft);
+    }
+    if (!live.hasAlt && live.lastFixAt) { font(19, 600); text('Altitude non fournie par le téléphone : dénivelé indisponible', 300, 522, C.warn, 'center'); }
+  }
+  function draw() {
+    requestAnimationFrame(draw);
+    var k = canvas.width / 600; ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 600, 600);
+    if (live.screen !== 'main') return;
+    ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+    header(live.page === 0 ? 'En direct' : 'Journée');
+    if (live.page === 0) pageLive(); else pageDay();
+    footer();
+  }
+  requestAnimationFrame(draw);
+  window.__ski = { S: function () { return S; }, live: live, feed: onFix, start: start, action: action };
+  goBtn.focus();
+})();
+</script>
+</body>
+</html>
