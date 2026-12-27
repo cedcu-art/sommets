@@ -45,6 +45,9 @@
   // ---- source des données
   try {
     var q = new URLSearchParams(location.search), s = q.get('src');
+    // de préférence après le # : cette partie de l'adresse n'est pas envoyée au serveur qui héberge la page
+    var h = /(?:^#|&)src=([^&]+)/.exec(location.hash || '');
+    if (h) { try { s = decodeURIComponent(h[1]); } catch (e) { s = h[1]; } }
     if (s === 'demo') { localStorage.removeItem('carnet.src'); }
     else if (s && /^https:\/\//.test(s)) { localStorage.setItem('carnet.src', s); history.replaceState(null, '', location.pathname); }
     state.src = localStorage.getItem('carnet.src');
