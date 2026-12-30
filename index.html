@@ -34,7 +34,7 @@
   <p>Regarde l'horizon&nbsp;: le nom, l'altitude et la distance des sommets s'affichent dans la direction où tu tournes la tête.</p>
   <p>L'app utilise ta position et l'orientation des lunettes.</p>
   <button id="go" autofocus>Démarrer</button>
-  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v3</p>
+  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v4</p>
 </div>
 <div id="stage"><canvas id="c" tabindex="0" aria-label="Sommets : repérage des montagnes"></canvas></div>
 
@@ -146,6 +146,7 @@
     vAxis: -1, tx: 0, ty: 0, hx: 0, hy: 1, hasHeading: false,
     gpsCourse: null,
     calibList: [], calibIdx: 0, calibNudged: false,
+    auto: true, autoBuf: [], autoAt: 0, lastFix: null,
     peaks: [], peaksKey: ''
   };
 
@@ -154,10 +155,11 @@
     if (typeof s.offset === 'number') state.offset = s.offset;
     if (typeof s.rangeIdx === 'number' && RANGES[s.rangeIdx]) state.rangeIdx = s.rangeIdx;
     if (typeof s.fovIdx === 'number' && FOVS[s.fovIdx]) state.fovIdx = s.fovIdx;
+    if (typeof s.auto === 'boolean') state.auto = s.auto;
   } catch (e) {}
   function save() {
     try {
-      localStorage.setItem('sommets.v1', JSON.stringify({ offset: state.offset, rangeIdx: state.rangeIdx, fovIdx: state.fovIdx }));
+      localStorage.setItem('sommets.v1', JSON.stringify({ offset: state.offset, rangeIdx: state.rangeIdx, fovIdx: state.fovIdx, auto: state.auto }));
     } catch (e) {}
   }
 
@@ -224,12 +226,40 @@
     }
     if (state.gpsCourse != null) list.push({ name: 'Cap GPS', gps: true });
     list.sort(function (a, b) { return targetBearing(a) - targetBearing(b); });
+    list.push({ name: 'Calage auto', toggle: true });
     var best = 0, bd = 999;
     for (i = 0; i < list.length; i++) {
-      var dd = Math.abs(diff180(targetBearing(list[i]), hdg)) + (list[i].peak ? 0 : 400);
+      var dd = Math.abs(diff180(targetBearing(list[i]), hdg)) + (list[i].peak ? 0 : list[i].toggle ? 9000 : 400);
+      if (list[i].toggle) continue;
       if (dd < bd) { bd = dd; best = i; }
     }
     state.calibList = list; state.calibIdx = best; state.calibNudged = false; state.calib = true;
+  }
+
+  // Calage automatique : en mouvement, on regarde devant soi la plupart du temps. Chaque point
+  // GPS en ligne droite donne un écart (cap GPS − cap brut) ; on retient la valeur majoritaire
+  // des 90 dernières secondes, ce qui écarte les moments où la tête est tournée.
+  function autoSample(c, t) {
+    var prev = state.lastFix, crs = c.heading, ok = typeof crs === 'number' && !isNaN(crs) && c.speed > 2;
+    state.lastFix = ok ? { crs: crs, t: t } : null;
+    if (!state.auto || state.calib || !ok || !prev || !sensorLive()) return;
+    if (c.accuracy > 30 || t - prev.t > 4000 || Math.abs(diff180(crs, prev.crs)) > 10) return;
+    var buf = state.autoBuf, i, j;
+    buf.push({ v: norm360(crs - rawHeading()), t: t });
+    while (buf.length > 40 || (buf.length && t - buf[0].t > 90000)) buf.shift();
+    if (buf.length < 12) return;
+    var bestN = 0, bestI = 0;
+    for (i = 0; i < buf.length; i++) {
+      var n = 0;
+      for (j = 0; j < buf.length; j++) if (Math.abs(diff180(buf[j].v, buf[i].v)) <= 10) n++;
+      if (n > bestN) { bestN = n; bestI = i; }
+    }
+    if (bestN < Math.max(8, buf.length * 0.6)) return;
+    var sx = 0, sy = 0;
+    for (j = 0; j < buf.length; j++) if (Math.abs(diff180(buf[j].v, buf[bestI].v)) <= 10) { sx += Math.sin(buf[j].v * D2R); sy += Math.cos(buf[j].v * D2R); }
+    var est = norm360(Math.atan2(sx, sy) / D2R);
+    state.autoAt = t;
+    if (Math.abs(diff180(est, state.offset)) > 1) { state.offset = est; save(); }
   }
 
   // ------------------------------------------------------------------ capteurs
@@ -297,6 +327,7 @@
     state.altKnown = typeof c.altitude === 'number' && !isNaN(c.altitude);
     state.gpsCourse = (typeof c.heading === 'number' && !isNaN(c.heading) && c.speed > 1.2) ? c.heading : null;
     if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
+    autoSample(c, p.timestamp || Date.now());
     rebuildPeaks();
   }
   function useDemo() {
@@ -344,6 +375,9 @@
       else if (key === 'ArrowUp') { state.offset = norm360(state.offset + 1); state.calibNudged = true; }
       else if (key === 'ArrowDown') { state.offset = norm360(state.offset - 1); state.calibNudged = true; }
       else if (key === 'Enter') {
+        var cur = state.calibList[state.calibIdx];
+        if (cur && cur.toggle && !state.calibNudged) { state.auto = !state.auto; state.autoBuf = []; state.calib = false; save(); return; }
+        state.autoBuf = [];
         if (!state.calibNudged) {
           var tb = targetBearing(state.calibList[state.calibIdx]);
           if (tb != null) state.offset = norm360(tb - rawHeading());
@@ -490,6 +524,14 @@
       }
       text('CALIBRAGE  ·  regarde ce repère, puis pince', 300, 436, C.white);
       font(40, 800); text(tgt.name, 300, 484, C.amber);
+      if (tgt.toggle) {
+        font(21, 600); text('CALIBRAGE  ·  réglage', 300, 436, C.white);
+        font(40, 800); text('Calage auto : ' + (state.auto ? 'activé' : 'coupé'), 300, 484, C.amber);
+        font(22, 600); text('recale sur le cap GPS quand tu avances', 300, 518, C.soft);
+        font(19, 700); text('◀ ▶ repère ' + (state.calibIdx + 1) + '/' + nT + '     ●  ' + (state.auto ? 'couper' : 'activer'), 300, 568, C.cyan);
+        return;
+      }
+      font(21, 600);
       var subT = tgt.peak ? fmtM(tgt.peak.elev) + '  ·  ' + fmtKm(tgt.peak.dist)
                : tgt.sun ? 'vise-le du nez, sans le fixer' : 'regarde droit devant en marchant';
       font(22, 600); text(subT + (tb != null ? '  ·  ' + Math.round(tb) + '° ' + card(tb) : ''), 300, 518, C.soft);
@@ -515,6 +557,7 @@
     else if (state.pos) status.push('GPS' + (state.posAcc != null ? ' ±' + Math.round(state.posAcc) + ' m' : ''));
     if (state.pos && !state.demo) status.push('alt ' + (state.altKnown ? '' : '~') + Math.round(state.pos.alt) + ' m');
     status.push('portée ' + RANGES[state.rangeIdx] + ' km'); status.push('champ ' + fov + '°');
+    if (state.auto && state.autoAt && Date.now() - state.autoAt < 120000) status.push('calé auto');
     font(18, 600); text(status.join('  ·  '), 300, 528, state.demo ? C.warn : C.soft);
 
     font(19, 700);
@@ -525,7 +568,7 @@
   requestAnimationFrame(draw);
 
   // accès pour les tests
-  window.__sommets = { state: state, action: action, start: start, onOrientation: onOrientation, sunAzEl: sunAzEl, heading: heading };
+  window.__sommets = { state: state, action: action, start: start, onOrientation: onOrientation, sunAzEl: sunAzEl, heading: heading, onPos: onPos };
   goBtn.focus();
 })();
 </script>
