@@ -34,7 +34,7 @@
   <p>Regarde l'horizon&nbsp;: le nom, l'altitude et la distance des sommets s'affichent dans la direction où tu tournes la tête.</p>
   <p>L'app utilise ta position et l'orientation des lunettes.</p>
   <button id="go" autofocus>Démarrer</button>
-  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v2</p>
+  <p style="font-size:3.4vmin;color:#6fa8c4">Pince pour démarrer · v3</p>
 </div>
 <div id="stage"><canvas id="c" tabindex="0" aria-label="Sommets : repérage des montagnes"></canvas></div>
 
@@ -145,6 +145,7 @@
     lastOri: 0, absolute: false, haveAbsStream: false,
     vAxis: -1, tx: 0, ty: 0, hx: 0, hy: 1, hasHeading: false,
     gpsCourse: null,
+    calibList: [], calibIdx: 0, calibNudged: false,
     peaks: [], peaksKey: ''
   };
 
@@ -188,6 +189,47 @@
     }
     out.sort(function (a, b) { return b.score - a.score; });
     state.peaks = out;
+  }
+
+  // Azimut (depuis le nord) et hauteur du soleil, en degrés ; précision d'environ 0,1°.
+  function sunAzEl(date, lat, lon) {
+    var d = date.getTime() / 86400000 + 2440587.5 - 2451545.0;
+    var L = norm360(280.460 + 0.9856474 * d), g = norm360(357.528 + 0.9856003 * d) * D2R;
+    var lam = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * D2R;
+    var eps = (23.439 - 0.0000004 * d) * D2R;
+    var ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam));
+    var dec = Math.asin(Math.sin(eps) * Math.sin(lam));
+    var ha = (norm360(280.46061837 + 360.98564736629 * d) + lon) * D2R - ra, ph = lat * D2R;
+    var el = Math.asin(Math.sin(ph) * Math.sin(dec) + Math.cos(ph) * Math.cos(dec) * Math.cos(ha));
+    var az = Math.atan2(-Math.sin(ha), Math.tan(dec) * Math.cos(ph) - Math.sin(ph) * Math.cos(ha));
+    return [norm360(az / D2R), el / D2R];
+  }
+
+  // ------------------------------------------------------------------ calibrage
+  // Repères proposés : les sommets les plus marquants, le soleil, le cap GPS en marche.
+  // On regarde le repère, on pince : le décalage est calculé d'un coup.
+  function targetBearing(t) {
+    if (!t) return null;
+    if (t.peak) return t.peak.brg;
+    if (t.sun) return state.pos ? sunAzEl(new Date(), state.pos.lat, state.pos.lon)[0] : null;
+    if (t.gps) return state.gpsCourse;
+    return null;
+  }
+  function openCalib() {
+    var list = [], i, hdg = heading();
+    for (i = 0; i < state.peaks.length && i < 12; i++) list.push({ name: state.peaks[i].name, peak: state.peaks[i] });
+    if (state.pos) {
+      var sun = sunAzEl(new Date(), state.pos.lat, state.pos.lon);
+      if (sun[1] > 2 && sun[1] < 55) list.push({ name: 'Soleil', sun: true });
+    }
+    if (state.gpsCourse != null) list.push({ name: 'Cap GPS', gps: true });
+    list.sort(function (a, b) { return targetBearing(a) - targetBearing(b); });
+    var best = 0, bd = 999;
+    for (i = 0; i < list.length; i++) {
+      var dd = Math.abs(diff180(targetBearing(list[i]), hdg)) + (list[i].peak ? 0 : 400);
+      if (dd < bd) { bd = dd; best = i; }
+    }
+    state.calibList = list; state.calibIdx = best; state.calibNudged = false; state.calib = true;
   }
 
   // ------------------------------------------------------------------ capteurs
@@ -294,13 +336,20 @@
   function action(key) {
     if (state.screen !== 'main') return;
     if (state.calib) {
-      if (key === 'ArrowLeft') state.offset = norm360(state.offset - 2);
-      else if (key === 'ArrowRight') state.offset = norm360(state.offset + 2);
-      else if (key === 'ArrowUp') state.offset = norm360(state.offset + 90);
-      else if (key === 'ArrowDown') {
-        if (state.gpsCourse != null) state.offset = norm360(state.gpsCourse - rawHeading());
-        else state.offset = norm360(state.offset - 90);
-      } else if (key === 'Enter') { state.calib = false; save(); }
+      var n = state.calibList.length;
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        if (n) { state.calibIdx = (state.calibIdx + (key === 'ArrowRight' ? 1 : n - 1)) % n; state.calibNudged = false; }
+        else { state.offset = norm360(state.offset + (key === 'ArrowRight' ? 10 : -10)); state.calibNudged = true; }
+      }
+      else if (key === 'ArrowUp') { state.offset = norm360(state.offset + 1); state.calibNudged = true; }
+      else if (key === 'ArrowDown') { state.offset = norm360(state.offset - 1); state.calibNudged = true; }
+      else if (key === 'Enter') {
+        if (!state.calibNudged) {
+          var tb = targetBearing(state.calibList[state.calibIdx]);
+          if (tb != null) state.offset = norm360(tb - rawHeading());
+        }
+        state.calib = false; save();
+      }
       return;
     }
     var live = sensorLive();
@@ -308,7 +357,7 @@
     else if (key === 'ArrowDown') { state.rangeIdx = Math.max(0, state.rangeIdx - 1); rebuildPeaks(); save(); }
     else if (key === 'ArrowLeft') { if (live) { state.fovIdx = Math.max(0, state.fovIdx - 1); save(); } else state.manual = norm360(state.manual - 8); }
     else if (key === 'ArrowRight') { if (live) { state.fovIdx = Math.min(FOVS.length - 1, state.fovIdx + 1); save(); } else state.manual = norm360(state.manual + 8); }
-    else if (key === 'Enter') { if (live) state.calib = true; else requestSensors(); }
+    else if (key === 'Enter') { if (live) openCalib(); else requestSensors(); }
   }
   window.addEventListener('keydown', function (e) {
     if (state.screen === 'start') { e.preventDefault(); start(); return; }
@@ -386,6 +435,11 @@
     }
     var tol = Math.max(2.5, fov * 0.06), locked = null;
     for (i = 0; i < vis.length; i++) if (Math.abs(vis[i].df) <= tol && (!locked || vis[i].p.score > locked.p.score)) locked = vis[i];
+    var tgt = state.calib ? state.calibList[state.calibIdx] : null;
+    if (state.calib) {
+      locked = null;
+      for (i = 0; tgt && tgt.peak && i < vis.length; i++) if (vis[i].p === tgt.peak) locked = vis[i];
+    }
     if (locked) { vis.splice(vis.indexOf(locked), 1); vis.unshift(locked); }
 
     var ROWS = [150, 198, 246, 294], placed = [], shown = 0;
@@ -426,13 +480,22 @@
 
     // --- panneau du bas
     if (state.calib) {
-      font(30, 800); text('CALIBRAGE', 300, 432, C.amber);
-      font(21, 500);
-      text('Fais face à un sommet connu, puis amène', 300, 466, C.white);
-      text('son nom au centre.', 300, 492, C.white);
-      font(20, 700);
-      text('◀ ▶ ajuster     ▲ +90°     ▼ ' + (state.gpsCourse != null ? 'cap GPS' : '−90°'), 300, 530, C.cyan);
-      text('●  valider   (décalage ' + Math.round(state.offset) + '°)', 300, 566, C.cyan);
+      var nT = state.calibList.length, tb = targetBearing(tgt);
+      font(21, 600);
+      if (!tgt) {
+        text('CALIBRAGE  ·  aucun repère à cette portée', 300, 436, C.amber);
+        font(21, 500); text('Augmente la portée, ou règle à la main.', 300, 486, C.white);
+        font(19, 700); text('◀ ▶ ±10°    ▲ ▼ ±1°    ● valider (décalage ' + Math.round(state.offset) + '°)', 300, 568, C.cyan);
+        return;
+      }
+      text('CALIBRAGE  ·  regarde ce repère, puis pince', 300, 436, C.white);
+      font(40, 800); text(tgt.name, 300, 484, C.amber);
+      var subT = tgt.peak ? fmtM(tgt.peak.elev) + '  ·  ' + fmtKm(tgt.peak.dist)
+               : tgt.sun ? 'vise-le du nez, sans le fixer' : 'regarde droit devant en marchant';
+      font(22, 600); text(subT + (tb != null ? '  ·  ' + Math.round(tb) + '° ' + card(tb) : ''), 300, 518, C.soft);
+      font(19, 700);
+      if (state.calibNudged) text('●  garder ce réglage fin (' + Math.round(state.offset) + '°)     ◀ ▶ repère', 300, 568, C.cyan);
+      else text('◀ ▶ repère ' + (state.calibIdx + 1) + '/' + nT + '     ▲ ▼ fin ±1°     ●  caler', 300, 568, C.cyan);
       return;
     }
     if (!state.pos) {
@@ -462,7 +525,7 @@
   requestAnimationFrame(draw);
 
   // accès pour les tests
-  window.__sommets = { state: state, action: action, start: start, onOrientation: onOrientation };
+  window.__sommets = { state: state, action: action, start: start, onOrientation: onOrientation, sunAzEl: sunAzEl, heading: heading };
   goBtn.focus();
 })();
 </script>
